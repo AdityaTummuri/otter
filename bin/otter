@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Main CLI entrypoint for Otter.
+set -euo pipefail
+
+# Resolve symlinks if invoked via /usr/local/bin/otter
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="${DIR}/${SOURCE}"
+done
+OTTER_ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+export OTTER_ROOT
+
+# shellcheck source=../lib/common.sh
+source "${OTTER_ROOT}/lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "${OTTER_ROOT}/lib/checks.sh"
+# shellcheck source=../lib/template.sh
+source "${OTTER_ROOT}/lib/template.sh"
+
+usage() {
+    cat <<'EOF'
+Otter — Mobile-reachable terminal & IDE over outbound Cloudflare Tunnel
+
+Usage:
+  otter <command> [options]
+
+Phase 1 Commands (Available):
+  install [opts]     Download & SHA-256 verify ttyd and cloudflared; check tmux
+  quick [opts]       Start an ephemeral Phase 1 quick tunnel (*.trycloudflare.com)
+
+Phase 2–4 Commands (Planned):
+  setup              Configure durable named tunnel, Cloudflare Access, and systemd
+  up                 Start Otter systemd services
+  down               Stop Otter systemd services
+  status             Show tunnel and service status
+  logs               Tail Otter service logs
+  doctor             Run network, socket-isolation, and permission diagnostics
+  ide [enable|disable] Manage Phase 3 code-server browser IDE
+  rotate-creds       Rotate ttyd Basic Auth credentials in /etc/otter.env
+  uninstall          Remove Otter services, configs, and optional binaries
+
+General Options:
+  -h, --help         Show this help message
+  -v, --version      Show Otter version
+
+Run `otter quick --help` or `otter install --help` for subcommand flags.
+EOF
+}
+
+quick_usage() {
+    cat <<'EOF'
+Usage: otter quick [options]
+
+Start a Phase 1 ephemeral quick tunnel (127.0.0.1 ttyd + tmux + cloudflared).
+
+Options:
+  --port <port>             Local loopback port for ttyd (default: 7681)
+  --user <username>         Basic Auth username (default: prompt or 'otter')
+  --auto-pass               Generate a random 24-char passphrase automatically
+  --protocol <proto>        cloudflared transport: http2, auto, quic (default: http2)
+  --session <name>          tmux session name (default: otter)
+  --no-tmux                 Launch login shell directly without tmux
+  -h, --help                Show this help message
+EOF
+}
+
+_QUICK_TMP_DIR=""
+_QUICK_TTYD_PID=""
+_QUICK_CFD_PID=""
+_QUICK_TAIL_PID=""
+
+_quick_cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM
+    printf '\n' >&2
+    log_info "Shutting down quick tunnel..."
+    if [[ -n "$_QUICK_TAIL_PID" ]] && kill -0 "$_QUICK_TAIL_PID" 2>/dev/null; then
+        kill "$_QUICK_TAIL_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$_QUICK_CFD_PID" ]] && kill -0 "$_QUICK_CFD_PID" 2>/dev/null; then
+        kill "$_QUICK_CFD_PID" 2>/dev/null || true
+        wait "$_QUICK_CFD_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$_QUICK_TTYD_PID" ]] && kill -0 "$_QUICK_TTYD_PID" 2>/dev/null; then
+        kill "$_QUICK_TTYD_PID" 2>/dev/null || true
+        wait "$_QUICK_TTYD_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$_QUICK_TMP_DIR" && -d "$_QUICK_TMP_DIR" ]]; then
+        rm -rf "$_QUICK_TMP_DIR"
+    fi
+    exit "$rc"
+}
+
+cmd_quick() {
+    local port="7681"
+    local username=""
+    local auto_pass=0
+    local protocol="http2"
+    local session_name="otter"
+    local use_tmux=1
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --port)
+                [[ $# -ge 2 ]] || die "--port requires an argument"
+                port="$2"
+                shift 2
+                ;;
+            --user)
+                [[ $# -ge 2 ]] || die "--user requires an argument"
+                username="$2"
+                shift 2
+                ;;
+            --auto-pass)
+                auto_pass=1
+                shift
+                ;;
+            --protocol)
+                [[ $# -ge 2 ]] || die "--protocol requires an argument"
+                protocol="$2"
+                shift 2
+                ;;
+            --session)
+                [[ $# -ge 2 ]] || die "--session requires an argument"
+                session_name="$2"
+                shift 2
+                ;;
+            --no-tmux)
+                use_tmux=0
+                shift
+                ;;
+            -h|--help)
+                quick_usage
+                return 0
+                ;;
+            *)
+                die "Unknown option for 'otter quick': $1 (see 'otter quick --help')"
+                ;;
+        esac
+    done
+
+    case "$protocol" in
+        http2|auto|quic) ;;
+        *) die "Invalid --protocol '${protocol}'. Expected: http2, auto, or quic." ;;
+    esac
+
+    if [[ ! "$port" =~ ^[0-9]+$ ]] || [[ "$port" -lt 1024 || "$port" -gt 65535 ]]; then
+        die "Invalid --port '${port}'. Choose an unprivileged port between 1024 and 65535."
+    fi
+
+    otter_require_cmd ttyd "Run 'otter install' first to install ttyd."
+    otter_require_cmd cloudflared "Run 'otter install' first to install cloudflared."
+    if [[ "$use_tmux" -eq 1 ]]; then
+        otter_require_cmd tmux "Install tmux or run 'otter install' (or pass --no-tmux)."
+    fi
+
+    if ! otter_check_port_free "$port"; then
+        die "Local port ${port} is already in use. Stop the existing listener or choose --port <other>."
+    fi
+
+    log_info "Checking outbound TCP/443 connectivity to Cloudflare edge..."
+    if otter_check_outbound_443; then
+        log_ok "Outbound TCP/443 reachable."
+    else
+        log_warn "Outbound connectivity check failed; cloudflared may fail to register."
+    fi
+
+    if [[ -z "$username" ]]; then
+        read -rp "Basic Auth username [otter]: " username
+        username="${username:-otter}"
+    fi
+    if [[ "$username" == *:* || -z "$username" ]]; then
+        die "Username must be non-empty and must not contain ':'."
+    fi
+
+    local passphrase=""
+    if [[ "$auto_pass" -eq 1 ]]; then
+        passphrase="$(otter_generate_passphrase)"
+        log_info "Generated single-use passphrase for '${username}': ${passphrase}"
+    else
+        local pass_confirm=""
+        read -rsp "Basic Auth passphrase for '${username}' (leave empty to auto-generate): " passphrase
+        printf '\n' >&2
+        if [[ -z "$passphrase" ]]; then
+            passphrase="$(otter_generate_passphrase)"
+            log_info "Generated single-use passphrase for '${username}': ${passphrase}"
+        else
+            read -rsp "Confirm passphrase: " pass_confirm
+            printf '\n' >&2
+            if [[ "$passphrase" != "$pass_confirm" ]]; then
+                die "Passphrases did not match."
+            fi
+        fi
+    fi
+
+    _QUICK_TMP_DIR="$(mktemp -d)"
+    chmod 700 "$_QUICK_TMP_DIR"
+    local ttyd_log="${_QUICK_TMP_DIR}/ttyd.log"
+    local cfd_log="${_QUICK_TMP_DIR}/cloudflared.log"
+
+    trap _quick_cleanup EXIT INT TERM
+
+    local tmux_conf="${OTTER_ROOT}/templates/tmux.conf"
+    local -a shell_cmd
+    if [[ "$use_tmux" -eq 1 ]]; then
+        if [[ -f "$tmux_conf" ]]; then
+            shell_cmd=(tmux -f "$tmux_conf" new-session -A -s "$session_name")
+        else
+            shell_cmd=(tmux new-session -A -s "$session_name")
+        fi
+    else
+        shell_cmd=("${SHELL:-/bin/bash}")
+    fi
+
+    log_info "Starting ttyd bound strictly to 127.0.0.1:${port}..."
+    ttyd -i 127.0.0.1 -p "$port" -W -c "${username}:${passphrase}" "${shell_cmd[@]}" >"$ttyd_log" 2>&1 &
+    _QUICK_TTYD_PID=$!
+
+    # Clear secret variables from current shell environment once spawned.
+    unset passphrase pass_confirm
+
+    local waited=0
+    while [[ "$waited" -lt 25 ]]; do
+        if ! kill -0 "$_QUICK_TTYD_PID" 2>/dev/null; then
+            cat "$ttyd_log" >&2 || true
+            die "ttyd exited unexpectedly during startup."
+        fi
+        if ! otter_check_port_free "$port"; then
+            break
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+
+    otter_check_loopback_only "$port" --require-listening
+    log_ok "ttyd listening exclusively on 127.0.0.1:${port}."
+
+    log_info "Starting cloudflared quick tunnel (--protocol ${protocol})..."
+    : > "$cfd_log"
+    cloudflared tunnel --url "http://127.0.0.1:${port}" --protocol "$protocol" >"$cfd_log" 2>&1 &
+    _QUICK_CFD_PID=$!
+
+    # Wait briefly to extract and highlight the trycloudflare.com URL.
+    local url=""
+    local tries=0
+    while [[ "$tries" -lt 75 ]]; do
+        if ! kill -0 "$_QUICK_CFD_PID" 2>/dev/null; then
+            cat "$cfd_log" >&2 || true
+            die "cloudflared exited unexpectedly."
+        fi
+        url="$(grep -Eo 'https://[A-Za-z0-9-]+\.trycloudflare\.com' "$cfd_log" | head -n 1 || true)"
+        if [[ -n "$url" ]]; then
+            break
+        fi
+        sleep 0.2
+        tries=$((tries + 1))
+    done
+
+    if [[ -n "$url" ]]; then
+        printf '\n' >&2
+        log_ok "Quick tunnel is live!"
+        printf '  URL:      %s\n' "$url" >&2
+        printf '  Username: %s\n' "$username" >&2
+        printf '  Press Ctrl+C to stop both cloudflared and ttyd.\n\n' >&2
+    else
+        log_warn "Tunnel started, but trycloudflare URL not yet detected. Streaming logs:"
+    fi
+
+    tail -n +1 -f "$cfd_log" >&2 &
+    _QUICK_TAIL_PID=$!
+    wait "$_QUICK_CFD_PID"
+}
+
+cmd_not_implemented() {
+    local subcmd="$1"
+    local phase="$2"
+    die "'otter ${subcmd}' belongs to ${phase} and is not implemented yet. See EXECUTION_PLAN.md."
+}
+
+main() {
+    if [[ $# -eq 0 ]]; then
+        usage
+        return 0
+    fi
+
+    local subcmd="$1"
+    shift
+
+    case "$subcmd" in
+        -h|--help|help)
+            usage
+            ;;
+        -v|--version|version)
+            printf 'otter %s\n' "$OTTER_VERSION"
+            ;;
+        install)
+            exec "${OTTER_ROOT}/scripts/install-deps.sh" "$@"
+            ;;
+        quick)
+            cmd_quick "$@"
+            ;;
+        setup)
+            cmd_not_implemented "setup" "Phase 2"
+            ;;
+        up|down|status|logs|rotate-creds)
+            cmd_not_implemented "$subcmd" "Phase 2"
+            ;;
+        ide)
+            cmd_not_implemented "ide" "Phase 3"
+            ;;
+        doctor)
+            cmd_not_implemented "doctor" "Phase 4"
+            ;;
+        uninstall)
+            cmd_not_implemented "uninstall" "Phase 4"
+            ;;
+        *)
+            log_err "Unknown command: ${subcmd}"
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
