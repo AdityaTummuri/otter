@@ -1,4 +1,4 @@
-// Unit tests for app/src/main/assets/otter-bridge.js. Run with: node --test android/bridge-test
+// Unit tests for app/src/main/assets/otter-bridge.js. Run with: node --test android/bridge-test/otter-bridge.test.js
 'use strict';
 
 const test = require('node:test');

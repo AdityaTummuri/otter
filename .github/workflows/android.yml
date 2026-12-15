@@ -30,7 +30,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Test the injected key bridge (Node)
-        run: node --test bridge-test
+        run: node --test bridge-test/otter-bridge.test.js
 
       - name: Decode release keystore (if configured)
         env:
