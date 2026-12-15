@@ -95,7 +95,7 @@ parse_args() {
                 DRY_RUN_DIR="$2"
                 shift 2
                 ;;
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;
@@ -112,13 +112,13 @@ prompt_ide_password() {
         pass="$(otter_generate_passphrase)"
         log_info "Generated code-server password (save it now): ${pass}"
     else
-        read -rsp "code-server password (leave empty to auto-generate): " pass
+        IFS= read -rsp "code-server password (leave empty to auto-generate): " pass
         printf '\n' >&2
         if [[ -z "$pass" ]]; then
             pass="$(otter_generate_passphrase)"
             log_info "Generated code-server password (save it now): ${pass}"
         else
-            read -rsp "Confirm code-server password: " pass_confirm
+            IFS= read -rsp "Confirm code-server password: " pass_confirm
             printf '\n' >&2
             if [[ "$pass" != "$pass_confirm" ]]; then
                 die "Passwords did not match."

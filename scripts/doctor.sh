@@ -72,7 +72,7 @@ parse_args() {
                 OFFLINE=1
                 shift
                 ;;
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;
@@ -133,8 +133,15 @@ check_sockets() {
         [[ -n "$env_port" ]] && ttyd_port="$env_port"
     fi
 
+    local -a ports=("$ttyd_port")
+    if [[ -f "$CS_CONFIG" || -f "${SYSTEMD_DIR}/otter-code-server.service" ]]; then
+        local ide_port
+        ide_port="$(otter_detect_ide_port "$CS_CONFIG")"
+        [[ "$ide_port" == "$ttyd_port" ]] || ports+=("$ide_port")
+    fi
+
     local port
-    for port in "$ttyd_port" 8080; do
+    for port in "${ports[@]}"; do
         if otter_check_loopback_only "$port" "$SS_FIXTURE" >/dev/null 2>&1; then
             if otter_check_port_free "$port" "$SS_FIXTURE"; then
                 report_pass "Port ${port}: not listening (no wildcard exposure)"
@@ -244,7 +251,7 @@ check_systemd() {
                 active)
                     report_pass "${unit}: active (running)"
                     ;;
-                inactive|dead)
+                inactive | dead)
                     report_warn "${unit}: installed but inactive"
                     ;;
                 *)

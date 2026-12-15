@@ -28,7 +28,7 @@ lint:
 	fi
 	@if command -v shfmt >/dev/null 2>&1; then \
 		echo "Running shfmt check..."; \
-		shfmt -d -i 4 $(ALL_SH); \
+		shfmt -d -i 4 -ci $(ALL_SH); \
 	else \
 		echo "shfmt not installed; skipping shfmt check."; \
 	fi

@@ -137,7 +137,7 @@ parse_args() {
                 DRY_RUN_DIR="$2"
                 shift 2
                 ;;
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;
@@ -251,7 +251,7 @@ main() {
         fi
     fi
 
-    local ttyd_cred="" ttyd_auth_args="" cred_user="$AUTH_USER"
+    local ttyd_cred="" ttyd_auth_args="" shell_env_scrub="" cred_user="$AUTH_USER"
     if [[ "$NO_BASIC_AUTH" -eq 1 ]]; then
         log_warn "ttyd HTTP Basic Auth disabled (--no-basic-auth). Protect term.${DOMAIN} with Cloudflare Access before exposing it."
     else
@@ -260,6 +260,8 @@ main() {
         ttyd_cred="${OTTER_CRED_USER}:${OTTER_CRED_PASS}"
         # shellcheck disable=SC2016
         ttyd_auth_args='-c ${TTYD_CRED}'
+        # Strip the credential from the environment inherited by tmux and every terminal shell.
+        shell_env_scrub="$(command -v env 2>/dev/null || printf '/usr/bin/env') -u TTYD_CRED"
         unset OTTER_CRED_PASS
     fi
 
@@ -313,6 +315,7 @@ main() {
         "TTYD_BIN=${ttyd_bin}" \
         "TTYD_PORT=${PORT}" \
         "TTYD_AUTH_ARGS=${ttyd_auth_args}" \
+        "SHELL_ENV_SCRUB=${shell_env_scrub}" \
         "TMUX_BIN=${tmux_bin}" \
         "TMUX_CONF=${tmux_conf}" \
         "TMUX_SESSION=${TMUX_SESSION}"

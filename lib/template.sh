@@ -42,7 +42,7 @@ otter_render_template() {
     out_dir="$(dirname "$output_path")"
     mkdir -p "$out_dir"
 
-    printf '%s\n' "$content" > "$output_path"
+    printf '%s\n' "$content" >"$output_path"
 }
 
 # Build cloudflared ingress YAML lines for Phase 2 (off) and Phase 3 (side-by-side / replace).

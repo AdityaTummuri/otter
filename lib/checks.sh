@@ -60,14 +60,13 @@ otter_check_loopback_only() {
     while IFS= read -r addr; do
         [[ -z "$addr" ]] && continue
         case "$addr" in
-            "127.0.0.1:${port}"|"[::1]:${port}")
-                ;;
+            "127.0.0.1:${port}" | "[::1]:${port}") ;;
             *)
                 log_err "Security violation: port ${port} is bound to non-loopback address '${addr}'!"
                 bad=1
                 ;;
         esac
-    done <<< "$listeners"
+    done <<<"$listeners"
 
     return "$bad"
 }

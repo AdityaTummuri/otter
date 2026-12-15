@@ -43,7 +43,7 @@ parse_args() {
                 DRY_RUN=1
                 shift
                 ;;
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;

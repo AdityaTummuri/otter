@@ -55,12 +55,12 @@ die() {
 otter_detect_arch() {
     local raw_arch="${OTTER_ARCH_OVERRIDE:-$(uname -m)}"
     case "$raw_arch" in
-        x86_64|amd64)
+        x86_64 | amd64)
             OTTER_ARCH="x86_64"
             OTTER_TTYD_ARCH="x86_64"
             OTTER_CFD_ARCH="amd64"
             ;;
-        aarch64|arm64)
+        aarch64 | arm64)
             OTTER_ARCH="aarch64"
             OTTER_TTYD_ARCH="aarch64"
             OTTER_CFD_ARCH="arm64"
@@ -155,7 +155,7 @@ otter_validate_port() {
 otter_validate_protocol() {
     local protocol="$1"
     case "$protocol" in
-        http2|auto|quic) return 0 ;;
+        http2 | auto | quic) return 0 ;;
         *)
             log_err "Invalid protocol '${protocol}'. Expected: http2, auto, or quic."
             return 1
@@ -175,8 +175,8 @@ otter_prompt_credentials() {
         read -rp "Basic Auth username [${default_user}]: " username
         username="${username:-$default_user}"
     fi
-    if [[ -z "$username" || "$username" == *:* || "$username" == *$'\n'* ]]; then
-        log_err "Username must be non-empty and must not contain ':'."
+    if [[ -z "$username" || "$username" == *:* || "$username" == *$'\n'* || "$username" == *\\* || "$username" =~ [[:space:]] ]]; then
+        log_err "Username must be non-empty and must not contain ':', '\\', or whitespace."
         return 1
     fi
 
@@ -186,13 +186,13 @@ otter_prompt_credentials() {
         log_info "Generated passphrase for '${username}': ${passphrase}"
     else
         local pass_confirm=""
-        read -rsp "Basic Auth passphrase for '${username}' (leave empty to auto-generate): " passphrase
+        IFS= read -rsp "Basic Auth passphrase for '${username}' (leave empty to auto-generate): " passphrase
         printf '\n' >&2
         if [[ -z "$passphrase" ]]; then
             passphrase="$(otter_generate_passphrase)"
             log_info "Generated passphrase for '${username}': ${passphrase}"
         else
-            read -rsp "Confirm passphrase: " pass_confirm
+            IFS= read -rsp "Confirm passphrase: " pass_confirm
             printf '\n' >&2
             if [[ "$passphrase" != "$pass_confirm" ]]; then
                 log_err "Passphrases did not match."
@@ -201,8 +201,14 @@ otter_prompt_credentials() {
         fi
     fi
 
-    if [[ "$passphrase" == *$'\n'* ]]; then
-        log_err "Passphrase must not contain newlines."
+    # systemd's EnvironmentFile parser drops backslashes and trims surrounding
+    # whitespace, so such passphrases would silently stop matching in otter-ttyd.
+    if [[ "$passphrase" == *$'\n'* || "$passphrase" == *\\* ]]; then
+        log_err "Passphrase must not contain newlines or backslashes."
+        return 1
+    fi
+    if [[ "$passphrase" =~ ^[[:space:]] || "$passphrase" =~ [[:space:]]$ ]]; then
+        log_err "Passphrase must not start or end with whitespace."
         return 1
     fi
 
@@ -249,17 +255,29 @@ otter_install_file() {
     local mode="$3"
     local owner="${4:-root:root}"
 
+    local owner_user="${owner%%:*}"
+    local owner_group="${owner#*:}"
+
     local dst_dir
     dst_dir="$(dirname "$dst")"
-    if [[ -w "$dst_dir" ]] && otter_is_root; then
-        install -d -m 0755 "$dst_dir"
-        install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
+
+    # Only create a missing parent directory; never re-chmod an existing one
+    # (e.g. ~/.cloudflared is deliberately 0700). Directories for user-owned files
+    # are created as that user so no root-owned dirs end up inside their home.
+    if [[ ! -d "$dst_dir" ]]; then
+        if [[ "$owner_user" != "root" ]] && { otter_is_root || [[ "$owner_user" == "$(id -un)" ]]; }; then
+            otter_run_as_user "$owner_user" mkdir -p "$dst_dir"
+        else
+            otter_run_privileged mkdir -p "$dst_dir"
+        fi
+    fi
+
+    if otter_is_root; then
+        install -m "$mode" -o "$owner_user" -g "$owner_group" "$src" "$dst"
     elif [[ -w "$dst_dir" && "$dst" != /etc/* && "$owner" == "$(id -un):$(id -gn)" ]]; then
-        install -d -m 0755 "$dst_dir"
         install -m "$mode" "$src" "$dst"
     else
-        otter_run_privileged install -d -m 0755 "$dst_dir"
-        otter_run_privileged install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
+        otter_run_privileged install -m "$mode" -o "$owner_user" -g "$owner_group" "$src" "$dst"
     fi
 }
 
@@ -278,6 +296,16 @@ otter_read_env_var() {
     fi
 
     printf '%s\n' "$content" | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
+}
+
+# Print the loopback port code-server binds to (from its config.yaml bind-addr), default 8080.
+otter_detect_ide_port() {
+    local cs_config="${1:-}"
+    local port=""
+    if [[ -n "$cs_config" && -r "$cs_config" ]]; then
+        port="$(awk -F: '/^bind-addr:/ { gsub(/[^0-9]/, "", $NF); print $NF; exit }' "$cs_config")"
+    fi
+    printf '%s\n' "${port:-8080}"
 }
 
 # Hash a code-server password using argon2 (preferred) or sha256sum fallback.

@@ -129,7 +129,7 @@ cmd_quick() {
                 use_tmux=0
                 shift
                 ;;
-            -h|--help)
+            -h | --help)
                 quick_usage
                 return 0
                 ;;
@@ -207,20 +207,27 @@ cmd_quick() {
     log_ok "ttyd listening exclusively on 127.0.0.1:${port}."
 
     log_info "Starting cloudflared quick tunnel (--protocol ${protocol})..."
-    : > "$cfd_log"
+    : >"$cfd_log"
     cloudflared tunnel --url "http://127.0.0.1:${port}" --protocol "$protocol" >"$cfd_log" 2>&1 &
     _QUICK_CFD_PID=$!
 
-    # Wait briefly to extract and highlight the trycloudflare.com URL.
+    # Wait for the trycloudflare.com URL and for the edge connection to register
+    # (the URL is printed before the tunnel can actually serve traffic).
     local url=""
+    local registered=0
     local tries=0
-    while [[ "$tries" -lt 75 ]]; do
+    while [[ "$tries" -lt 150 ]]; do
         if ! kill -0 "$_QUICK_CFD_PID" 2>/dev/null; then
             cat "$cfd_log" >&2 || true
             die "cloudflared exited unexpectedly."
         fi
-        url="$(grep -Eo 'https://[A-Za-z0-9-]+\.trycloudflare\.com' "$cfd_log" | head -n 1 || true)"
-        if [[ -n "$url" ]]; then
+        if [[ -z "$url" ]]; then
+            url="$(grep -Eo 'https://[A-Za-z0-9-]+\.trycloudflare\.com' "$cfd_log" | grep -v '^https://api\.' | head -n 1 || true)"
+        fi
+        if grep -q 'Registered tunnel connection' "$cfd_log"; then
+            registered=1
+        fi
+        if [[ -n "$url" && "$registered" -eq 1 ]]; then
             break
         fi
         sleep 0.2
@@ -229,7 +236,11 @@ cmd_quick() {
 
     if [[ -n "$url" ]]; then
         printf '\n' >&2
-        log_ok "Quick tunnel is live!"
+        if [[ "$registered" -eq 1 ]]; then
+            log_ok "Quick tunnel is live!"
+        else
+            log_warn "Quick tunnel URL assigned, but no edge connection registered yet (check logs below)."
+        fi
         printf '  URL:      %s\n' "$url" >&2
         printf '  Username: %s\n' "$username" >&2
         printf '  Press Ctrl+C to stop both cloudflared and ttyd.\n\n' >&2
@@ -299,9 +310,17 @@ cmd_status() {
 
     systemctl status --no-pager "${units[@]}" || true
     printf '\n'
-    otter_check_loopback_only 7681 || true
+    local ttyd_port=""
+    if [[ -e "$env_file" ]]; then
+        ttyd_port="$(otter_read_env_var "$env_file" "OTTER_PORT" 2>/dev/null || true)"
+    fi
+    otter_check_loopback_only "${ttyd_port:-7681}" || true
     if [[ -f "${systemd_dir}/otter-code-server.service" ]]; then
-        otter_check_loopback_only 8080 || true
+        local cs_config=""
+        if otter_resolve_user_info "${SUDO_USER:-$(id -un)}" 2>/dev/null; then
+            cs_config="${OTTER_TARGET_HOME}/.config/code-server/config.yaml"
+        fi
+        otter_check_loopback_only "$(otter_detect_ide_port "$cs_config")" || true
     fi
     if [[ -e "$env_file" ]]; then
         if otter_check_file_mode "$env_file" "600"; then
@@ -323,12 +342,12 @@ cmd_logs() {
                 follow=0
                 shift
                 ;;
-            -n|--lines)
+            -n | --lines)
                 [[ $# -ge 2 ]] || die "$1 requires a number"
                 lines="$2"
                 shift 2
                 ;;
-            -h|--help)
+            -h | --help)
                 cat <<'EOF'
 Usage: otter logs [--no-follow] [-n <lines>]
 EOF
@@ -399,7 +418,7 @@ cmd_rotate_creds() {
                 no_restart=1
                 shift
                 ;;
-            -h|--help)
+            -h | --help)
                 rotate_creds_usage
                 return 0
                 ;;
@@ -436,8 +455,9 @@ cmd_rotate_creds() {
     tmp_env="${tmp_dir}/otter.env"
 
     # Update OTTER_USER and TTYD_CRED cleanly while preserving all other lines.
-    printf '%s\n' "$env_content" | awk -v u="$cred_user" -v c="${cred_user}:${cred_pass}" '
-        BEGIN { seen_u = 0; seen_c = 0 }
+    # Values are passed via ENVIRON (not `awk -v`, which would interpret backslash escapes).
+    printf '%s\n' "$env_content" | _OTTER_U="$cred_user" _OTTER_C="${cred_user}:${cred_pass}" awk '
+        BEGIN { u = ENVIRON["_OTTER_U"]; c = ENVIRON["_OTTER_C"]; seen_u = 0; seen_c = 0 }
         /^OTTER_USER=/ { print "OTTER_USER=" u; seen_u = 1; next }
         /^TTYD_CRED=/  { print "TTYD_CRED=" c; seen_c = 1; next }
         { print }
@@ -445,7 +465,7 @@ cmd_rotate_creds() {
             if (!seen_u) print "OTTER_USER=" u
             if (!seen_c) print "TTYD_CRED=" c
         }
-    ' > "$tmp_env"
+    ' >"$tmp_env"
     unset cred_pass
 
     chmod 0600 "$tmp_env"
@@ -525,19 +545,18 @@ cmd_ide() {
     shift
 
     case "$action" in
-        -h|--help|help)
+        -h | --help | help)
             ide_usage
             return 0
             ;;
-        enable|disable|status)
-            ;;
+        enable | disable | status) ;;
         *)
             die "Unknown 'otter ide' subcommand '${action}'. Expected: enable, disable, or status."
             ;;
     esac
 
     local replace_terminal=0
-    local ide_port="8080"
+    local ide_port=""
     local auto_pass=0
     local skip_install=0
     local skip_dns=0
@@ -601,7 +620,7 @@ cmd_ide() {
                 dry_run_dir="$2"
                 shift 2
                 ;;
-            -h|--help)
+            -h | --help)
                 ide_usage
                 return 0
                 ;;
@@ -611,11 +630,19 @@ cmd_ide() {
         esac
     done
 
-    otter_validate_port "$ide_port"
     otter_resolve_user_info "$run_user"
     local run_group="$OTTER_TARGET_GROUP"
     local run_home="$OTTER_TARGET_HOME"
     [[ -n "$cf_dir" ]] || cf_dir="${run_home}/.cloudflared"
+
+    if [[ -z "$ide_port" ]]; then
+        if [[ "$action" == "status" ]]; then
+            ide_port="$(otter_detect_ide_port "${run_home}/.config/code-server/config.yaml")"
+        else
+            ide_port="8080"
+        fi
+    fi
+    otter_validate_port "$ide_port"
 
     if [[ "$action" == "status" ]]; then
         if command -v code-server >/dev/null 2>&1; then
@@ -647,6 +674,7 @@ cmd_ide() {
     if [[ -r "$cf_config_path" ]]; then
         credentials_file="$(awk -F': *' '$1 == "credentials-file" {print $2; exit}' "$cf_config_path")"
     elif [[ "$dry_run" -eq 0 ]] && otter_run_privileged test -f "$cf_config_path" 2>/dev/null; then
+        # shellcheck disable=SC2016
         credentials_file="$(otter_run_privileged awk -F': *' '$1 == "credentials-file" {print $2; exit}' "$cf_config_path")"
     fi
     if [[ -z "${credentials_file:-}" ]]; then
@@ -776,10 +804,10 @@ main() {
     shift
 
     case "$subcmd" in
-        -h|--help|help)
+        -h | --help | help)
             usage
             ;;
-        -v|--version|version)
+        -v | --version | version)
             printf 'otter %s\n' "$OTTER_VERSION"
             ;;
         install)

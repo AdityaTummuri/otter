@@ -11,7 +11,7 @@ Group={{RUN_GROUP}}
 WorkingDirectory={{RUN_HOME}}
 EnvironmentFile={{ENV_FILE}}
 ProtectProc=invisible
-ExecStart={{TTYD_BIN}} -i 127.0.0.1 -p {{TTYD_PORT}} -W {{TTYD_AUTH_ARGS}} {{TMUX_BIN}} -f {{TMUX_CONF}} new-session -A -s {{TMUX_SESSION}}
+ExecStart={{TTYD_BIN}} -i 127.0.0.1 -p {{TTYD_PORT}} -W {{TTYD_AUTH_ARGS}} {{SHELL_ENV_SCRUB}} {{TMUX_BIN}} -f {{TMUX_CONF}} new-session -A -s {{TMUX_SESSION}}
 Restart=always
 RestartSec=5
 

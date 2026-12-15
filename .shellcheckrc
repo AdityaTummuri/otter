@@ -1,0 +1,3 @@
+# Resolve `# shellcheck source=../lib/*.sh` directives relative to each script,
+# not the current working directory (required for `shellcheck -x` in `make lint`).
+source-path=SCRIPTDIR

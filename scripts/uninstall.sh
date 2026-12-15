@@ -46,7 +46,7 @@ EOF
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -y|--yes)
+            -y | --yes)
                 YES=1
                 shift
                 ;;
@@ -96,7 +96,7 @@ parse_args() {
                 DRY_RUN=1
                 shift
                 ;;
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;
@@ -171,7 +171,7 @@ main() {
         local reply=""
         read -rp "Uninstall Otter services and configs? [y/N]: " reply
         case "$reply" in
-            y|Y|yes|YES) ;;
+            y | Y | yes | YES) ;;
             *)
                 log_info "Uninstall cancelled."
                 return 0
