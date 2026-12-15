@@ -201,7 +201,7 @@ setup_cloudflare_tunnel() {
 
     [[ -n "$TUNNEL_UUID" ]] || die "Could not determine tunnel UUID for '${TUNNEL_NAME}'."
     CREDENTIALS_FILE="${CF_DIR}/${TUNNEL_UUID}.json"
-    [[ -f "$CREDENTIALS_FILE" ]] || die "Tunnel credentials file not found: ${CREDENTIALS_FILE}"
+    otter_run_as_user "$RUN_USER" test -f "$CREDENTIALS_FILE" || die "Tunnel credentials file not found: ${CREDENTIALS_FILE}"
 
     log_info "Routing DNS term.${DOMAIN} -> tunnel '${TUNNEL_NAME}'..."
     if ! otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel route dns --overwrite-dns "$TUNNEL_NAME" "term.${DOMAIN}" 2>/dev/null; then
@@ -279,7 +279,11 @@ main() {
     local tmp_ttyd_unit="${_SETUP_TMP_DIR}/otter-ttyd.service"
     local tmp_cfd_unit="${_SETUP_TMP_DIR}/otter-tunnel.service"
     local cf_config_path="${CF_DIR}/config.yml"
-    local tmux_conf="${OTTER_ROOT}/templates/tmux.conf"
+    local repo_tmux_conf="${OTTER_ROOT}/templates/tmux.conf"
+    local tmux_conf="/etc/otter-tmux.conf"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        tmux_conf="$repo_tmux_conf"
+    fi
 
     otter_render_template "${OTTER_ROOT}/templates/otter.env.tmpl" "$tmp_env" \
         "DOMAIN=${DOMAIN}" \
@@ -341,6 +345,9 @@ main() {
 
     log_info "Installing ${cf_config_path}..."
     otter_install_file "$tmp_cf" "$cf_config_path" "0600" "${RUN_USER}:${RUN_GROUP}"
+
+    log_info "Installing ${tmux_conf} (mode 0644)..."
+    otter_install_file "$repo_tmux_conf" "$tmux_conf" "0644" "root:root"
 
     log_info "Installing systemd units into ${SYSTEMD_DIR}..."
     otter_install_file "$tmp_ttyd_unit" "${SYSTEMD_DIR}/otter-ttyd.service" "0644" "root:root"

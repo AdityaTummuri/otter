@@ -149,6 +149,12 @@ install_code_server_binary() {
 
     log_info "Running code-server installer..."
     sh "$installer_script"
+
+    if ! command -v code-server >/dev/null 2>&1; then
+        if [[ -x "${HOME}/.local/bin/code-server" ]]; then
+            export PATH="${HOME}/.local/bin:${PATH}"
+        fi
+    fi
     otter_require_cmd code-server "code-server binary not found on PATH after install."
     log_ok "Installed code-server ($(code-server --version 2>/dev/null | head -n 1 || echo 'ok'))."
 }

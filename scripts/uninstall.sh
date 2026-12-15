@@ -181,6 +181,7 @@ main() {
 
     teardown_systemd
     remove_path "$ENV_FILE"
+    remove_path "/etc/otter-tmux.conf"
     remove_path "${CF_DIR}/config.yml"
 
     if [[ "$REMOVE_CODE_SERVER" -eq 1 ]]; then

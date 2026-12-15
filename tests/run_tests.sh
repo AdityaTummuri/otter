@@ -62,9 +62,11 @@ assert_fail "otter_render_template fails on missing placeholder" otter_render_te
 ss_ok=$'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    127.0.0.1:7681     0.0.0.0:*'
 ss_bad=$'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    0.0.0.0:7681       0.0.0.0:*'
 ss_bad6=$'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    [::]:8080          [::]:*'
+ss_bad_iface=$'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    100.114.246.65%tailscale0:7681 0.0.0.0:*'
 assert_ok "loopback check passes on 127.0.0.1:7681" otter_check_loopback_only 7681 --require-listening "$ss_ok"
 assert_fail "loopback check rejects 0.0.0.0:7681" otter_check_loopback_only 7681 --require-listening "$ss_bad"
 assert_fail "loopback check rejects [::]:8080" otter_check_loopback_only 8080 --require-listening "$ss_bad6"
+assert_fail "loopback check rejects interface-scoped 100.x%tailscale0:7681" otter_check_loopback_only 7681 --require-listening "$ss_bad_iface"
 
 # Phase 2 tests
 assert_ok "otter setup --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" setup --help

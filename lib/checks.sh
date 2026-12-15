@@ -7,13 +7,13 @@ _otter_ss_listeners_for_port() {
     local ss_output="$2"
 
     printf '%s\n' "$ss_output" | awk -v p=":${port}" '
-        NR > 1 && ($1 == "tcp" || $1 == "LISTEN" || $2 == "LISTEN") {
-            for (i = 1; i <= NF; i++) {
-                if ($i ~ (p "$") && ($i ~ /^127\.0\.0\.1:/ || $i ~ /^\[::1\]:/ || $i ~ /^0\.0\.0\.0:/ || $i ~ /^\*:/ || $i ~ /^\[::\]:/ || $i ~ /^:::/ || $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:/ || $i ~ /^\[.*\]:/)) {
-                    print $i
-                    break
-                }
-            }
+        NR > 1 && $1 == "tcp" && $2 == "LISTEN" && $5 ~ (p "$") {
+            print $5
+            next
+        }
+        NR > 1 && $1 == "LISTEN" && $4 ~ (p "$") {
+            print $4
+            next
         }
     '
 }

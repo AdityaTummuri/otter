@@ -20,6 +20,12 @@ load test_helper
     [ "$status" -ne 0 ]
 }
 
+@test "otter_check_loopback_only fails on interface-scoped non-loopback address" {
+    sample_ss=$'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    100.114.246.65%tailscale0:7681 0.0.0.0:*'
+    run bash -c "source '${OTTER_TEST_ROOT}/lib/common.sh'; source '${OTTER_TEST_ROOT}/lib/checks.sh'; otter_check_loopback_only 7681 --require-listening \"\$1\"" -- "$sample_ss"
+    [ "$status" -ne 0 ]
+}
+
 @test "otter quick rejects invalid protocol and invalid port" {
     run "${OTTER_TEST_ROOT}/bin/otter" quick --protocol invalidproto
     [ "$status" -ne 0 ]
