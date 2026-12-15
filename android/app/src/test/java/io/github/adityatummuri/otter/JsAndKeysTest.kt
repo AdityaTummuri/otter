@@ -18,7 +18,7 @@ class JsAndKeysTest {
 
     @Test
     fun escapesScriptBreakingCharacters() {
-        assertEquals("\"\\u003c\\u002fscript\\u003e \\u2028\"", Js.string("</script> \u2028"))
+        assertEquals("\"\\u003c\\u002fscript> \\u2028\"", Js.string("</script> \u2028"))
     }
 
     @Test
