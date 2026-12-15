@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="otter_background">#FF0F172A</color>
+    <color name="otter_bar">#FF1E293B</color>
+    <color name="otter_key">#FF334155</color>
+    <color name="otter_key_text">#FFE2E8F0</color>
+    <color name="otter_accent">#FF2DD4BF</color>
+    <color name="otter_accent_text">#FF0F172A</color>
+    <color name="otter_error">#FFFCA5A5</color>
+</resources>

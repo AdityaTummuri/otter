@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Otter</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">Connect to Otter</string>
+    <string name="settings_intro">Enter the address of your laptop\'s Otter terminal, e.g. https://term.example.com or the *.trycloudflare.com link printed by \'otter quick\'.</string>
+    <string name="settings_terminal_url">Terminal URL</string>
+    <string name="settings_ide_url">IDE URL (optional)</string>
+    <string name="settings_ide_hint">https://ide.example.com</string>
+    <string name="settings_keep_screen_on">Keep screen on while connected</string>
+    <string name="settings_save">Save and connect</string>
+
+    <!-- URL validation -->
+    <string name="url_error_empty">Enter your Otter URL, e.g. https://term.example.com</string>
+    <string name="url_error_invalid">That doesn\'t look like a valid URL.</string>
+    <string name="url_error_not_https">Only https:// URLs are allowed; otherwise your password would be sent unencrypted.</string>
+    <string name="url_error_no_host">The URL is missing a host name.</string>
+    <string name="url_error_credentials">Don\'t put a username or password in the URL; you\'ll be asked to log in.</string>
+
+    <!-- Login dialog -->
+    <string name="auth_title">Log in to %1$s</string>
+    <string name="auth_failed">Wrong username or password. Try again.</string>
+    <string name="auth_username">Username</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_remember">Remember on this device</string>
+    <string name="auth_login">Log in</string>
+
+    <!-- Errors -->
+    <string name="error_load">Couldn\'t reach Otter: %1$s\n\nIs the laptop online and the tunnel running? On the laptop, run \'otter status\' or \'otter doctor\'.</string>
+    <string name="error_tls">The connection isn\'t secure (TLS certificate error), so Otter refused to continue. The network may be intercepting HTTPS.</string>
+    <string name="error_insecure_link">Blocked an insecure (http://) link.</string>
+    <string name="error_no_app">No app can open this link.</string>
+    <string name="retry">Retry</string>
+
+    <!-- Menu -->
+    <string name="menu">Menu</string>
+    <string name="menu_reload">Reload</string>
+    <string name="menu_text_larger">Larger text</string>
+    <string name="menu_text_smaller">Smaller text</string>
+    <string name="menu_open_ide">Switch to IDE</string>
+    <string name="menu_open_terminal">Switch to terminal</string>
+    <string name="menu_hide_keys">Hide extra keys</string>
+    <string name="menu_show_keys">Show extra keys</string>
+    <string name="menu_keep_screen_on">Keep screen on</string>
+    <string name="menu_settings">Settings</string>
+    <string name="menu_forget_logins">Forget saved logins</string>
+    <string name="logins_forgotten">Saved logins and sessions cleared.</string>
+</resources>
