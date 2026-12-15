@@ -26,7 +26,7 @@ Otter — Mobile-reachable terminal & IDE over outbound Cloudflare Tunnel
 Usage:
   otter <command> [options]
 
-Available Commands (Phase 1 & Phase 2):
+Available Commands (Phase 1–3):
   install [opts]       Download & SHA-256 verify ttyd and cloudflared; check tmux
   quick [opts]         Start an ephemeral Phase 1 quick tunnel (*.trycloudflare.com)
   setup [opts]         Configure durable named tunnel, /etc/otter.env, and systemd
@@ -35,9 +35,9 @@ Available Commands (Phase 1 & Phase 2):
   status               Show service state, loopback socket isolation, and env permissions
   logs [opts]          Tail Otter systemd journal logs (--no-follow, -n <lines>)
   rotate-creds [opts]  Rotate ttyd Basic Auth credentials in /etc/otter.env
+  ide <subcmd> [opts]  Manage Phase 3 code-server browser IDE (enable|disable|status)
 
-Planned Commands (Phase 3–4):
-  ide [enable|disable] Manage Phase 3 code-server browser IDE
+Planned Commands (Phase 4):
   doctor               Run network, socket-isolation, and permission diagnostics
   uninstall            Remove Otter services, configs, and optional binaries
 
@@ -272,14 +272,15 @@ cmd_up() {
 
 cmd_down() {
     otter_require_cmd systemctl "systemd is required."
+    local systemd_dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
     local -a units=()
     local unit
     for unit in otter-tunnel.service otter-code-server.service otter-ttyd.service; do
-        if [[ -f "/etc/systemd/system/${unit}" ]]; then
+        if [[ -f "${systemd_dir}/${unit}" ]]; then
             units+=("$unit")
         fi
     done
-    [[ "${#units[@]}" -gt 0 ]] || die "No Otter systemd units found in /etc/systemd/system."
+    [[ "${#units[@]}" -gt 0 ]] || die "No Otter systemd units found in ${systemd_dir}."
 
     log_info "Stopping Otter services: ${units[*]}"
     otter_run_privileged systemctl stop "${units[@]}"
@@ -288,6 +289,7 @@ cmd_down() {
 
 cmd_status() {
     otter_require_cmd systemctl "systemd is required."
+    local systemd_dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
     local env_file="${OTTER_ENV_FILE:-/etc/otter.env}"
     local -a units=()
     mapfile -t units < <(_otter_installed_units || true)
@@ -300,7 +302,7 @@ cmd_status() {
     systemctl status --no-pager "${units[@]}" || true
     printf '\n'
     otter_check_loopback_only 7681 || true
-    if [[ -f "/etc/systemd/system/otter-code-server.service" ]]; then
+    if [[ -f "${systemd_dir}/otter-code-server.service" ]]; then
         otter_check_loopback_only 8080 || true
     fi
     if [[ -e "$env_file" ]]; then
@@ -468,6 +470,304 @@ cmd_rotate_creds() {
     fi
 }
 
+ide_usage() {
+    cat <<'EOF'
+Usage: otter ide <enable|disable|status> [options]
+
+Manage Phase 3 browser IDE (code-server on 127.0.0.1:8080).
+
+Subcommands:
+  enable [opts]         Install/enable code-server and add ide.<domain> ingress (default: side-by-side)
+  disable [opts]        Stop/disable code-server and restore terminal-only ingress
+  status                Show code-server service status and loopback port check
+
+Options for enable/disable:
+  --replace-terminal    (enable) Route term.<domain> directly to code-server instead of ide.<domain>
+  --ide-port <port>     (enable) Loopback port for code-server (default: 8080)
+  --auto-pass           (enable) Generate a random 24-char password for code-server
+  --skip-install        (enable) Do not download code-server if already installed
+  --skip-dns            (enable) Skip `cloudflared tunnel route dns` for ide.<domain>
+  --run-user <os_user>  Linux user running code-server & cloudflared (default: current non-root user)
+  --env-file <path>     Path to otter.env (default: /etc/otter.env)
+  --cf-dir <dir>        Path to .cloudflared directory (default: <run-user home>/.cloudflared)
+  --systemd-dir <dir>   Path to systemd unit directory (default: /etc/systemd/system)
+  --dry-run             Render updated configs without modifying host services or Cloudflare DNS
+  --dry-run-dir <dir>   Write dry-run artifacts to <dir>
+  -h, --help            Show this help message
+EOF
+}
+
+_ide_check_zero_trust_gate() {
+    local target_host="$1"
+    printf '\n' >&2
+    log_warn "ZERO TRUST CHECK: Ensure https://${target_host} is protected by Cloudflare Access!"
+    printf '  1. Open Cloudflare One -> Access -> Applications -> Add self-hosted app for: %s\n' "$target_host" >&2
+    printf '  2. Restrict Allow policy to your email / IdP (see docs/CLOUDFLARE_ACCESS_SETUP.md).\n' >&2
+
+    if command -v curl >/dev/null 2>&1; then
+        local hdrs=""
+        hdrs="$(curl -sI --max-time 5 "https://${target_host}" 2>/dev/null || true)"
+        if printf '%s' "$hdrs" | grep -qi 'cloudflareaccess\.com'; then
+            log_ok "Cloudflare Access redirect detected on https://${target_host}."
+        elif [[ -n "$hdrs" ]]; then
+            log_warn "https://${target_host} responded without a Cloudflare Access redirect! Add an Access policy immediately."
+        else
+            log_info "Could not probe https://${target_host} yet (DNS propagation or tunnel restart may still be in progress)."
+        fi
+    fi
+}
+
+cmd_ide() {
+    if [[ $# -eq 0 ]]; then
+        ide_usage
+        return 0
+    fi
+
+    local action="$1"
+    shift
+
+    case "$action" in
+        -h|--help|help)
+            ide_usage
+            return 0
+            ;;
+        enable|disable|status)
+            ;;
+        *)
+            die "Unknown 'otter ide' subcommand '${action}'. Expected: enable, disable, or status."
+            ;;
+    esac
+
+    local replace_terminal=0
+    local ide_port="8080"
+    local auto_pass=0
+    local skip_install=0
+    local skip_dns=0
+    local run_user="${SUDO_USER:-$(id -un)}"
+    local env_file="/etc/otter.env"
+    local cf_dir=""
+    local systemd_dir="/etc/systemd/system"
+    local dry_run=0
+    local dry_run_dir=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --replace-terminal)
+                replace_terminal=1
+                shift
+                ;;
+            --ide-port)
+                [[ $# -ge 2 ]] || die "--ide-port requires a value"
+                ide_port="$2"
+                shift 2
+                ;;
+            --auto-pass)
+                auto_pass=1
+                shift
+                ;;
+            --skip-install)
+                skip_install=1
+                shift
+                ;;
+            --skip-dns)
+                skip_dns=1
+                shift
+                ;;
+            --run-user)
+                [[ $# -ge 2 ]] || die "--run-user requires a value"
+                run_user="$2"
+                shift 2
+                ;;
+            --env-file)
+                [[ $# -ge 2 ]] || die "--env-file requires a path"
+                env_file="$2"
+                shift 2
+                ;;
+            --cf-dir)
+                [[ $# -ge 2 ]] || die "--cf-dir requires a directory"
+                cf_dir="$2"
+                shift 2
+                ;;
+            --systemd-dir)
+                [[ $# -ge 2 ]] || die "--systemd-dir requires a directory"
+                systemd_dir="$2"
+                shift 2
+                ;;
+            --dry-run)
+                dry_run=1
+                shift
+                ;;
+            --dry-run-dir)
+                [[ $# -ge 2 ]] || die "--dry-run-dir requires a directory"
+                dry_run=1
+                dry_run_dir="$2"
+                shift 2
+                ;;
+            -h|--help)
+                ide_usage
+                return 0
+                ;;
+            *)
+                die "Unknown option for 'otter ide ${action}': $1"
+                ;;
+        esac
+    done
+
+    otter_validate_port "$ide_port"
+    otter_resolve_user_info "$run_user"
+    local run_group="$OTTER_TARGET_GROUP"
+    local run_home="$OTTER_TARGET_HOME"
+    [[ -n "$cf_dir" ]] || cf_dir="${run_home}/.cloudflared"
+
+    if [[ "$action" == "status" ]]; then
+        if command -v code-server >/dev/null 2>&1; then
+            log_ok "code-server binary found: $(command -v code-server)"
+        else
+            log_warn "code-server binary not installed."
+        fi
+        if [[ -f "${systemd_dir}/otter-code-server.service" ]] && command -v systemctl >/dev/null 2>&1; then
+            systemctl status --no-pager otter-code-server.service || true
+        else
+            log_info "otter-code-server.service is not installed."
+        fi
+        otter_check_loopback_only "$ide_port" || true
+        return 0
+    fi
+
+    local domain tunnel_name protocol ttyd_port cf_config_path credentials_file
+    domain="$(otter_read_env_var "$env_file" "OTTER_DOMAIN" || true)"
+    tunnel_name="$(otter_read_env_var "$env_file" "OTTER_TUNNEL_NAME" || true)"
+    protocol="$(otter_read_env_var "$env_file" "OTTER_PROTOCOL" || true)"
+    ttyd_port="$(otter_read_env_var "$env_file" "OTTER_PORT" || true)"
+
+    [[ -n "$domain" ]] || die "Could not read OTTER_DOMAIN from ${env_file}. Run 'otter setup' first."
+    tunnel_name="${tunnel_name:-otter}"
+    protocol="${protocol:-http2}"
+    ttyd_port="${ttyd_port:-7681}"
+
+    cf_config_path="${cf_dir}/config.yml"
+    if [[ -r "$cf_config_path" ]]; then
+        credentials_file="$(awk -F': *' '$1 == "credentials-file" {print $2; exit}' "$cf_config_path")"
+    elif [[ "$dry_run" -eq 0 ]] && otter_run_privileged test -f "$cf_config_path" 2>/dev/null; then
+        credentials_file="$(otter_run_privileged awk -F': *' '$1 == "credentials-file" {print $2; exit}' "$cf_config_path")"
+    fi
+    if [[ -z "${credentials_file:-}" ]]; then
+        if [[ "$dry_run" -eq 1 ]]; then
+            credentials_file="${cf_dir}/00000000-0000-0000-0000-000000000000.json"
+        else
+            die "Could not find credentials-file in ${cf_config_path}. Run 'otter setup' first."
+        fi
+    fi
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    chmod 700 "$tmp_dir"
+    local tmp_cf="${tmp_dir}/config.yml"
+
+    if [[ "$action" == "enable" ]]; then
+        local -a cs_args=(
+            --port "$ide_port"
+            --run-user "$run_user"
+            --systemd-dir "$systemd_dir"
+        )
+        [[ "$auto_pass" -eq 1 ]] && cs_args+=(--auto-pass)
+        [[ "$skip_install" -eq 1 ]] && cs_args+=(--skip-install)
+        if [[ "$dry_run" -eq 1 ]]; then
+            cs_args+=(--dry-run)
+            [[ -n "$dry_run_dir" ]] && cs_args+=(--dry-run-dir "$dry_run_dir")
+        fi
+
+        "${OTTER_ROOT}/scripts/install-code-server.sh" "${cs_args[@]}"
+
+        local ide_mode="side-by-side"
+        local target_host="ide.${domain}"
+        if [[ "$replace_terminal" -eq 1 ]]; then
+            ide_mode="replace"
+            target_host="term.${domain}"
+        fi
+
+        local ingress_rules
+        ingress_rules="$(otter_build_ingress_rules "$domain" "$ttyd_port" "$ide_mode" "$ide_port")"
+        otter_render_template "${OTTER_ROOT}/templates/cloudflared-config.yml.tmpl" "$tmp_cf" \
+            "TUNNEL_NAME=${tunnel_name}" \
+            "CREDENTIALS_FILE=${credentials_file}" \
+            "PROTOCOL=${protocol}" \
+            "INGRESS_RULES=${ingress_rules}"
+
+        if [[ "$dry_run" -eq 1 ]]; then
+            if [[ -n "$dry_run_dir" ]]; then
+                mkdir -p "$dry_run_dir"
+                install -m 0600 "$tmp_cf" "${dry_run_dir}/config.yml"
+                log_ok "[dry-run] Updated ${dry_run_dir}/config.yml (${ide_mode} mode -> ${target_host})"
+            else
+                log_ok "[dry-run] Validated Phase 3 ingress (${ide_mode} mode -> ${target_host})"
+            fi
+            rm -rf "$tmp_dir"
+            return 0
+        fi
+
+        if [[ "$ide_mode" == "side-by-side" && "$skip_dns" -eq 0 ]]; then
+            otter_require_cmd cloudflared "Run 'otter install' first."
+            local cfd_bin
+            cfd_bin="$(command -v cloudflared)"
+            log_info "Routing DNS ${target_host} -> tunnel '${tunnel_name}'..."
+            if ! otter_run_as_user "$run_user" "$cfd_bin" tunnel route dns --overwrite-dns "$tunnel_name" "$target_host" 2>/dev/null; then
+                otter_run_as_user "$run_user" "$cfd_bin" tunnel route dns "$tunnel_name" "$target_host"
+            fi
+        fi
+
+        otter_install_file "$tmp_cf" "$cf_config_path" "0600" "${run_user}:${run_group}"
+        rm -rf "$tmp_dir"
+
+        otter_require_cmd systemctl "systemd is required."
+        if [[ "$replace_terminal" -eq 1 ]] && systemctl is-active --quiet otter-ttyd.service 2>/dev/null; then
+            log_info "Stopping otter-ttyd.service (--replace-terminal)..."
+            otter_run_privileged systemctl stop otter-ttyd.service
+        fi
+        log_info "Restarting otter-tunnel.service to apply updated ingress..."
+        otter_run_privileged systemctl restart otter-tunnel.service
+
+        log_ok "Phase 3 code-server enabled at https://${target_host} (${ide_mode} mode)."
+        _ide_check_zero_trust_gate "$target_host"
+        return 0
+    fi
+
+    # action == "disable"
+    local ingress_rules
+    ingress_rules="$(otter_build_ingress_rules "$domain" "$ttyd_port" "off" "$ide_port")"
+    otter_render_template "${OTTER_ROOT}/templates/cloudflared-config.yml.tmpl" "$tmp_cf" \
+        "TUNNEL_NAME=${tunnel_name}" \
+        "CREDENTIALS_FILE=${credentials_file}" \
+        "PROTOCOL=${protocol}" \
+        "INGRESS_RULES=${ingress_rules}"
+
+    if [[ "$dry_run" -eq 1 ]]; then
+        if [[ -n "$dry_run_dir" ]]; then
+            mkdir -p "$dry_run_dir"
+            install -m 0600 "$tmp_cf" "${dry_run_dir}/config.yml"
+            log_ok "[dry-run] Restored terminal-only ingress in ${dry_run_dir}/config.yml"
+        else
+            log_ok "[dry-run] Validated terminal-only ingress restoration for term.${domain}"
+        fi
+        rm -rf "$tmp_dir"
+        return 0
+    fi
+
+    otter_install_file "$tmp_cf" "$cf_config_path" "0600" "${run_user}:${run_group}"
+    rm -rf "$tmp_dir"
+
+    otter_require_cmd systemctl "systemd is required."
+    if systemctl is-enabled --quiet otter-code-server.service 2>/dev/null || systemctl is-active --quiet otter-code-server.service 2>/dev/null; then
+        log_info "Stopping and disabling otter-code-server.service..."
+        otter_run_privileged systemctl disable --now otter-code-server.service
+    fi
+    if [[ -f "${systemd_dir}/otter-ttyd.service" ]]; then
+        otter_run_privileged systemctl enable --now otter-ttyd.service
+    fi
+    otter_run_privileged systemctl restart otter-tunnel.service
+    log_ok "code-server disabled and terminal-only ingress restored (https://term.${domain})."
+}
+
 cmd_not_implemented() {
     local subcmd="$1"
     local phase="$2"
@@ -515,7 +815,7 @@ main() {
             cmd_rotate_creds "$@"
             ;;
         ide)
-            cmd_not_implemented "ide" "Phase 3"
+            cmd_ide "$@"
             ;;
         doctor)
             cmd_not_implemented "doctor" "Phase 4"

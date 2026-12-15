@@ -57,3 +57,16 @@ load test_helper
     run "${OTTER_TEST_ROOT}/bin/otter" setup --domain "not_a_domain" --dry-run
     [ "$status" -ne 0 ]
 }
+
+@test "code-server config binds 127.0.0.1:8080, hashes password, and uses mode 0600" {
+    tmp_dir="$(mktemp -d)"
+    run "${OTTER_TEST_ROOT}/scripts/install-code-server.sh" --auto-pass --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    grep -q 'bind-addr: 127.0.0.1:8080' "${tmp_dir}/code-server-config.yaml"
+    grep -q 'auth: password' "${tmp_dir}/code-server-config.yaml"
+    grep -Eq 'hashed-password: ".+"' "${tmp_dir}/code-server-config.yaml"
+    ! grep -q '^password:' "${tmp_dir}/code-server-config.yaml"
+    run bash -c "source '${OTTER_TEST_ROOT}/lib/common.sh'; source '${OTTER_TEST_ROOT}/lib/checks.sh'; otter_check_file_mode '${tmp_dir}/code-server-config.yaml' 600"
+    [ "$status" -eq 0 ]
+    rm -rf "$tmp_dir"
+}

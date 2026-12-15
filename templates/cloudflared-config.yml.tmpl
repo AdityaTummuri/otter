@@ -4,6 +4,5 @@ credentials-file: {{CREDENTIALS_FILE}}
 protocol: {{PROTOCOL}}
 
 ingress:
-  - hostname: term.{{DOMAIN}}
-    service: http://127.0.0.1:{{TTYD_PORT}}
+{{INGRESS_RULES}}
   - service: http_status:404

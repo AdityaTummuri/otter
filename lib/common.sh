@@ -209,3 +209,86 @@ otter_prompt_credentials() {
     OTTER_CRED_USER="$username"
     OTTER_CRED_PASS="$passphrase"
 }
+
+# Resolve target OS user's primary group and home directory.
+# Sets global variables: OTTER_TARGET_GROUP, OTTER_TARGET_HOME
+otter_resolve_user_info() {
+    local target_user="$1"
+    if ! id "$target_user" >/dev/null 2>&1; then
+        log_err "Target OS user '${target_user}' does not exist."
+        return 1
+    fi
+    OTTER_TARGET_GROUP="$(id -gn "$target_user")"
+    if command -v getent >/dev/null 2>&1; then
+        OTTER_TARGET_HOME="$(getent passwd "$target_user" | cut -d: -f6)"
+    else
+        OTTER_TARGET_HOME="$HOME"
+    fi
+    if [[ -z "$OTTER_TARGET_HOME" || ! -d "$OTTER_TARGET_HOME" ]]; then
+        log_err "Could not resolve home directory for user '${target_user}'."
+        return 1
+    fi
+}
+
+otter_run_as_user() {
+    local target_user="$1"
+    shift
+    if [[ "$(id -un)" == "$target_user" ]]; then
+        "$@"
+    elif otter_is_root; then
+        sudo -u "$target_user" -H "$@"
+    else
+        log_err "Cannot switch to user '${target_user}' without root privileges."
+        return 1
+    fi
+}
+
+otter_install_file() {
+    local src="$1"
+    local dst="$2"
+    local mode="$3"
+    local owner="${4:-root:root}"
+
+    local dst_dir
+    dst_dir="$(dirname "$dst")"
+    if [[ -w "$dst_dir" ]] && otter_is_root; then
+        install -d -m 0755 "$dst_dir"
+        install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
+    elif [[ -w "$dst_dir" && "$dst" != /etc/* && "$owner" == "$(id -un):$(id -gn)" ]]; then
+        install -d -m 0755 "$dst_dir"
+        install -m "$mode" "$src" "$dst"
+    else
+        otter_run_privileged install -d -m 0755 "$dst_dir"
+        otter_run_privileged install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
+    fi
+}
+
+# Read a KEY=VALUE entry from an env file (returns empty if missing).
+otter_read_env_var() {
+    local env_file="$1"
+    local key="$2"
+    local content=""
+
+    if [[ -r "$env_file" ]]; then
+        content="$(cat "$env_file")"
+    elif [[ -e "$env_file" ]] || otter_run_privileged test -f "$env_file" 2>/dev/null; then
+        content="$(otter_run_privileged cat "$env_file")"
+    else
+        return 1
+    fi
+
+    printf '%s\n' "$content" | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
+}
+
+# Hash a code-server password using argon2 (preferred) or sha256sum fallback.
+otter_hash_code_server_password() {
+    local raw_pass="$1"
+    if command -v argon2 >/dev/null 2>&1; then
+        local salt
+        salt="$(otter_generate_passphrase | cut -c1-16)"
+        printf '%s' "$raw_pass" | argon2 "$salt" -e
+    else
+        otter_require_cmd sha256sum "Install coreutils (sha256sum) or argon2." || return 1
+        printf '%s' "$raw_pass" | sha256sum | awk '{print $1}'
+    fi
+}

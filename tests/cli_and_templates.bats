@@ -87,3 +87,32 @@ EOF
     [[ "$new_cred" == TTYD_CRED=alice:* ]]
     rm -rf "$tmp_dir"
 }
+
+@test "otter ide enable supports side-by-side, replace-terminal, and disable in dry-run" {
+    tmp_dir="$(mktemp -d)"
+    "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$tmp_dir"
+
+    run "${OTTER_TEST_ROOT}/bin/otter" ide enable --env-file "${tmp_dir}/otter.env" --cf-dir "$tmp_dir" --auto-pass --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    [ -f "${tmp_dir}/code-server-config.yaml" ]
+    [ -f "${tmp_dir}/otter-code-server.service" ]
+    grep -q 'hostname: term.example.com' "${tmp_dir}/config.yml"
+    grep -q 'service: http://127.0.0.1:7681' "${tmp_dir}/config.yml"
+    grep -q 'hostname: ide.example.com' "${tmp_dir}/config.yml"
+    grep -q 'service: http://127.0.0.1:8080' "${tmp_dir}/config.yml"
+    grep -q 'service: http_status:404' "${tmp_dir}/config.yml"
+
+    run "${OTTER_TEST_ROOT}/bin/otter" ide enable --replace-terminal --env-file "${tmp_dir}/otter.env" --cf-dir "$tmp_dir" --auto-pass --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    ! grep -q 'hostname: ide.example.com' "${tmp_dir}/config.yml"
+    grep -q 'hostname: term.example.com' "${tmp_dir}/config.yml"
+    grep -q 'service: http://127.0.0.1:8080' "${tmp_dir}/config.yml"
+    grep -q 'service: http_status:404' "${tmp_dir}/config.yml"
+
+    run "${OTTER_TEST_ROOT}/bin/otter" ide disable --env-file "${tmp_dir}/otter.env" --cf-dir "$tmp_dir" --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    ! grep -q '127.0.0.1:8080' "${tmp_dir}/config.yml"
+    grep -q 'service: http://127.0.0.1:7681' "${tmp_dir}/config.yml"
+    grep -q 'service: http_status:404' "${tmp_dir}/config.yml"
+    rm -rf "$tmp_dir"
+}

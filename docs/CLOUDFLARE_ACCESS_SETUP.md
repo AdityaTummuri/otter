@@ -93,3 +93,16 @@ By default, Otter keeps `ttyd` HTTP Basic Auth enabled alongside Cloudflare Acce
 ```
 
 Only use `--no-basic-auth` when Cloudflare Access is actively enforcing an email/IdP policy on `term.<yourdomain>`.
+
+---
+
+## 6. Phase 3: Protecting `ide.<yourdomain>` (`code-server`)
+
+When you run `otter ide enable`, Otter adds a second subdomain (`ide.<yourdomain>`) alongside `term.<yourdomain>` (unless you pass `--replace-terminal`).
+
+Before opening `https://ide.<yourdomain>` on mobile data:
+1. In **Cloudflare One → Access → Applications**, either:
+   - Add a second Self-Hosted Application for `ide.<yourdomain>` with the same **Allow Owner Only** email/IdP policy, **or**
+   - Use a wildcard/multi-hostname policy if your plan supports covering both `term.<yourdomain>` and `ide.<yourdomain>`.
+2. Verify that `curl -I https://ide.<yourdomain>` returns a `302` redirect to `*.cloudflareaccess.com`.
+3. Never expose `ide.<yourdomain>` without Cloudflare Access—`code-server` gives full workspace editing and integrated terminal execution.

@@ -149,17 +149,9 @@ parse_args() {
 }
 
 resolve_run_user_info() {
-    if ! id "$RUN_USER" >/dev/null 2>&1; then
-        die "Target OS user '${RUN_USER}' does not exist."
-    fi
-
-    RUN_GROUP="$(id -gn "$RUN_USER")"
-    if command -v getent >/dev/null 2>&1; then
-        RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
-    else
-        RUN_HOME="$HOME"
-    fi
-    [[ -n "$RUN_HOME" && -d "$RUN_HOME" ]] || die "Could not resolve home directory for user '${RUN_USER}'."
+    otter_resolve_user_info "$RUN_USER"
+    RUN_GROUP="$OTTER_TARGET_GROUP"
+    RUN_HOME="$OTTER_TARGET_HOME"
 
     if [[ -z "$CF_DIR" ]]; then
         CF_DIR="${RUN_HOME}/.cloudflared"
@@ -170,39 +162,12 @@ resolve_run_user_info() {
     fi
 }
 
-run_as_target_user() {
-    if [[ "$(id -un)" == "$RUN_USER" ]]; then
-        "$@"
-    elif otter_is_root; then
-        sudo -u "$RUN_USER" -H "$@"
-    else
-        die "Cannot switch to user '${RUN_USER}' without root privileges."
-    fi
-}
-
-install_privileged_file() {
-    local src="$1"
-    local dst="$2"
-    local mode="$3"
-    local owner="${4:-root:root}"
-
-    local dst_dir
-    dst_dir="$(dirname "$dst")"
-    if [[ -w "$dst_dir" ]] && otter_is_root; then
-        install -d -m 0755 "$dst_dir"
-        install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
-    else
-        otter_run_privileged install -d -m 0755 "$dst_dir"
-        otter_run_privileged install -m "$mode" -o "${owner%%:*}" -g "${owner#*:}" "$src" "$dst"
-    fi
-}
-
 extract_tunnel_uuid() {
     local cfd_bin="$1"
     local tunnel_name="$2"
     local list_out=""
 
-    list_out="$(run_as_target_user "$cfd_bin" tunnel list 2>/dev/null || true)"
+    list_out="$(otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel list 2>/dev/null || true)"
     printf '%s\n' "$list_out" | awk -v name="$tunnel_name" '
         $2 == name && $1 ~ /^[0-9a-fA-F-]+$/ { print $1; exit }
     '
@@ -211,15 +176,15 @@ extract_tunnel_uuid() {
 setup_cloudflare_tunnel() {
     local cfd_bin="$1"
 
-    run_as_target_user mkdir -p "$CF_DIR"
-    run_as_target_user chmod 700 "$CF_DIR"
+    otter_run_as_user "$RUN_USER" mkdir -p "$CF_DIR"
+    otter_run_as_user "$RUN_USER" chmod 700 "$CF_DIR"
 
     if [[ ! -f "${CF_DIR}/cert.pem" ]]; then
         if [[ "$SKIP_LOGIN" -eq 1 ]]; then
             die "Cloudflare origin cert not found at ${CF_DIR}/cert.pem (remove --skip-login to authenticate)."
         fi
-        log_info "Opening Cloudflare browser login (`cloudflared tunnel login`)..."
-        run_as_target_user "$cfd_bin" tunnel login
+        log_info "Opening Cloudflare browser login (cloudflared tunnel login)..."
+        otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel login
         [[ -f "${CF_DIR}/cert.pem" ]] || die "Expected ${CF_DIR}/cert.pem after login, but it was not created."
     else
         log_ok "Found existing Cloudflare origin cert at ${CF_DIR}/cert.pem."
@@ -228,7 +193,7 @@ setup_cloudflare_tunnel() {
     TUNNEL_UUID="$(extract_tunnel_uuid "$cfd_bin" "$TUNNEL_NAME")"
     if [[ -z "$TUNNEL_UUID" ]]; then
         log_info "Creating named Cloudflare tunnel '${TUNNEL_NAME}'..."
-        run_as_target_user "$cfd_bin" tunnel create "$TUNNEL_NAME"
+        otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel create "$TUNNEL_NAME"
         TUNNEL_UUID="$(extract_tunnel_uuid "$cfd_bin" "$TUNNEL_NAME")"
     else
         log_ok "Reusing existing tunnel '${TUNNEL_NAME}' (${TUNNEL_UUID})."
@@ -239,8 +204,8 @@ setup_cloudflare_tunnel() {
     [[ -f "$CREDENTIALS_FILE" ]] || die "Tunnel credentials file not found: ${CREDENTIALS_FILE}"
 
     log_info "Routing DNS term.${DOMAIN} -> tunnel '${TUNNEL_NAME}'..."
-    if ! run_as_target_user "$cfd_bin" tunnel route dns --overwrite-dns "$TUNNEL_NAME" "term.${DOMAIN}" 2>/dev/null; then
-        run_as_target_user "$cfd_bin" tunnel route dns "$TUNNEL_NAME" "term.${DOMAIN}"
+    if ! otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel route dns --overwrite-dns "$TUNNEL_NAME" "term.${DOMAIN}" 2>/dev/null; then
+        otter_run_as_user "$RUN_USER" "$cfd_bin" tunnel route dns "$TUNNEL_NAME" "term.${DOMAIN}"
     fi
     log_ok "DNS route configured for term.${DOMAIN}."
 }
@@ -327,12 +292,14 @@ main() {
     chmod 600 "$tmp_env"
     unset ttyd_cred
 
+    local ingress_rules
+    ingress_rules="$(otter_build_ingress_rules "$DOMAIN" "$PORT" "off" "8080")"
+
     otter_render_template "${OTTER_ROOT}/templates/cloudflared-config.yml.tmpl" "$tmp_cf" \
         "TUNNEL_NAME=${TUNNEL_NAME}" \
         "CREDENTIALS_FILE=${CREDENTIALS_FILE}" \
         "PROTOCOL=${PROTOCOL}" \
-        "DOMAIN=${DOMAIN}" \
-        "TTYD_PORT=${PORT}"
+        "INGRESS_RULES=${ingress_rules}"
 
     otter_render_template "${OTTER_ROOT}/systemd/otter-ttyd.service.tmpl" "$tmp_ttyd_unit" \
         "RUN_USER=${RUN_USER}" \
@@ -369,15 +336,15 @@ main() {
     fi
 
     log_info "Installing ${ENV_FILE} (mode 0600, root:root)..."
-    install_privileged_file "$tmp_env" "$ENV_FILE" "0600" "root:root"
+    otter_install_file "$tmp_env" "$ENV_FILE" "0600" "root:root"
     otter_check_file_mode "$ENV_FILE" "600"
 
     log_info "Installing ${cf_config_path}..."
-    install -m 0600 "$tmp_cf" "$cf_config_path" 2>/dev/null || install_privileged_file "$tmp_cf" "$cf_config_path" "0600" "${RUN_USER}:${RUN_GROUP}"
+    otter_install_file "$tmp_cf" "$cf_config_path" "0600" "${RUN_USER}:${RUN_GROUP}"
 
     log_info "Installing systemd units into ${SYSTEMD_DIR}..."
-    install_privileged_file "$tmp_ttyd_unit" "${SYSTEMD_DIR}/otter-ttyd.service" "0644" "root:root"
-    install_privileged_file "$tmp_cfd_unit" "${SYSTEMD_DIR}/otter-tunnel.service" "0644" "root:root"
+    otter_install_file "$tmp_ttyd_unit" "${SYSTEMD_DIR}/otter-ttyd.service" "0644" "root:root"
+    otter_install_file "$tmp_cfd_unit" "${SYSTEMD_DIR}/otter-tunnel.service" "0644" "root:root"
 
     log_info "Reloading systemd and enabling otter-ttyd + otter-tunnel..."
     otter_run_privileged systemctl daemon-reload

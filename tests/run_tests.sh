@@ -94,5 +94,26 @@ phase2_noauth="${tmp_dir}/phase2-noauth"
 assert_ok "otter setup --no-basic-auth --dry-run-dir succeeds" "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --no-basic-auth --dry-run-dir "$phase2_noauth"
 assert_fail "otter-ttyd.service omits -c when --no-basic-auth is used" grep -Fq 'TTYD_CRED' "${phase2_noauth}/otter-ttyd.service"
 
+# Phase 3 tests
+assert_ok "otter ide --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" ide --help
+assert_ok "install-code-server.sh --help exits 0" "${OTTER_TEST_ROOT}/scripts/install-code-server.sh" --help
+assert_ok "otter ide enable (side-by-side) dry-run succeeds" "${OTTER_TEST_ROOT}/bin/otter" ide enable --env-file "${phase2_dir}/otter.env" --cf-dir "$phase2_dir" --auto-pass --dry-run-dir "$phase2_dir"
+assert_ok "code-server-config.yaml binds 127.0.0.1:8080" grep -Fq 'bind-addr: 127.0.0.1:8080' "${phase2_dir}/code-server-config.yaml"
+assert_ok "code-server-config.yaml has hashed-password" grep -Eq 'hashed-password: ".+"' "${phase2_dir}/code-server-config.yaml"
+assert_ok "code-server-config.yaml has mode 0600" otter_check_file_mode "${phase2_dir}/code-server-config.yaml" 600
+assert_ok "side-by-side config.yml routes term.example.com" grep -Fq 'hostname: term.example.com' "${phase2_dir}/config.yml"
+assert_ok "side-by-side config.yml routes ide.example.com" grep -Fq 'hostname: ide.example.com' "${phase2_dir}/config.yml"
+assert_ok "side-by-side config.yml targets 127.0.0.1:8080" grep -Fq 'service: http://127.0.0.1:8080' "${phase2_dir}/config.yml"
+assert_ok "side-by-side config.yml preserves catch-all 404" grep -Fq 'service: http_status:404' "${phase2_dir}/config.yml"
+
+assert_ok "otter ide enable --replace-terminal dry-run succeeds" "${OTTER_TEST_ROOT}/bin/otter" ide enable --replace-terminal --env-file "${phase2_dir}/otter.env" --cf-dir "$phase2_dir" --auto-pass --dry-run-dir "$phase2_dir"
+assert_fail "replace-terminal omits ide.example.com" grep -Fq 'hostname: ide.example.com' "${phase2_dir}/config.yml"
+assert_ok "replace-terminal routes term.example.com to 8080" grep -Fq 'service: http://127.0.0.1:8080' "${phase2_dir}/config.yml"
+
+assert_ok "otter ide disable dry-run succeeds" "${OTTER_TEST_ROOT}/bin/otter" ide disable --env-file "${phase2_dir}/otter.env" --cf-dir "$phase2_dir" --dry-run-dir "$phase2_dir"
+assert_fail "ide disable removes 127.0.0.1:8080" grep -Fq '127.0.0.1:8080' "${phase2_dir}/config.yml"
+assert_ok "ide disable restores 127.0.0.1:7681" grep -Fq 'service: http://127.0.0.1:7681' "${phase2_dir}/config.yml"
+assert_ok "ide disable keeps catch-all 404" grep -Fq 'service: http_status:404' "${phase2_dir}/config.yml"
+
 printf '\nResults: %d passed, %d failed\n' "$passed" "$failed"
 [[ "$failed" -eq 0 ]]
