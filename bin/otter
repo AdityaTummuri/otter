@@ -26,7 +26,7 @@ Otter — Mobile-reachable terminal & IDE over outbound Cloudflare Tunnel
 Usage:
   otter <command> [options]
 
-Available Commands (Phase 1–3):
+Available Commands:
   install [opts]       Download & SHA-256 verify ttyd and cloudflared; check tmux
   quick [opts]         Start an ephemeral Phase 1 quick tunnel (*.trycloudflare.com)
   setup [opts]         Configure durable named tunnel, /etc/otter.env, and systemd
@@ -36,10 +36,8 @@ Available Commands (Phase 1–3):
   logs [opts]          Tail Otter systemd journal logs (--no-follow, -n <lines>)
   rotate-creds [opts]  Rotate ttyd Basic Auth credentials in /etc/otter.env
   ide <subcmd> [opts]  Manage Phase 3 code-server browser IDE (enable|disable|status)
-
-Planned Commands (Phase 4):
-  doctor               Run network, socket-isolation, and permission diagnostics
-  uninstall            Remove Otter services, configs, and optional binaries
+  doctor [opts]        Run network, socket-isolation, and permission diagnostics
+  uninstall [opts]     Remove Otter services, configs, and optional binaries
 
 General Options:
   -h, --help           Show this help message
@@ -768,12 +766,6 @@ cmd_ide() {
     log_ok "code-server disabled and terminal-only ingress restored (https://term.${domain})."
 }
 
-cmd_not_implemented() {
-    local subcmd="$1"
-    local phase="$2"
-    die "'otter ${subcmd}' belongs to ${phase} and is not implemented yet. See EXECUTION_PLAN.md."
-}
-
 main() {
     if [[ $# -eq 0 ]]; then
         usage
@@ -818,10 +810,10 @@ main() {
             cmd_ide "$@"
             ;;
         doctor)
-            cmd_not_implemented "doctor" "Phase 4"
+            exec "${OTTER_ROOT}/scripts/doctor.sh" "$@"
             ;;
         uninstall)
-            cmd_not_implemented "uninstall" "Phase 4"
+            exec "${OTTER_ROOT}/scripts/uninstall.sh" "$@"
             ;;
         *)
             log_err "Unknown command: ${subcmd}"

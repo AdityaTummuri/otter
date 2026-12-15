@@ -14,8 +14,8 @@ help:
 	@echo "  make install    Install Phase 1 dependencies (ttyd, cloudflared, tmux)"
 	@echo "  make quick      Launch ephemeral Phase 1 quick tunnel"
 	@echo "  make setup      Run Phase 2 durable setup (Cloudflare tunnel + systemd)"
-	@echo "  make doctor     Run diagnostics (not yet implemented)"
-	@echo "  make uninstall  Remove Otter units and configs (not yet implemented)"
+	@echo "  make doctor     Run diagnostics and security audit"
+	@echo "  make uninstall  Remove Otter units, env, and rendered configs"
 
 lint:
 	@echo "Running bash -n syntax checks..."

@@ -115,5 +115,57 @@ assert_fail "ide disable removes 127.0.0.1:8080" grep -Fq '127.0.0.1:8080' "${ph
 assert_ok "ide disable restores 127.0.0.1:7681" grep -Fq 'service: http://127.0.0.1:7681' "${phase2_dir}/config.yml"
 assert_ok "ide disable keeps catch-all 404" grep -Fq 'service: http_status:404' "${phase2_dir}/config.yml"
 
+# Phase 4 tests (doctor & uninstall)
+assert_ok "otter doctor --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" doctor --help
+assert_ok "otter uninstall --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" uninstall --help
+
+phase4_dir="${tmp_dir}/phase4"
+mkdir -p "${phase4_dir}/systemd" "${phase4_dir}/cf" "${phase4_dir}/cs" "${phase4_dir}/bin"
+"${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$phase4_dir" >/dev/null 2>&1
+"${OTTER_TEST_ROOT}/bin/otter" ide enable --env-file "${phase4_dir}/otter.env" --cf-dir "$phase4_dir" --auto-pass --dry-run-dir "$phase4_dir" >/dev/null 2>&1
+mv "${phase4_dir}/config.yml" "${phase4_dir}/cf/config.yml"
+mv "${phase4_dir}/code-server-config.yaml" "${phase4_dir}/cs/config.yaml"
+mv "${phase4_dir}/otter-ttyd.service" "${phase4_dir}/systemd/"
+mv "${phase4_dir}/otter-tunnel.service" "${phase4_dir}/systemd/"
+mv "${phase4_dir}/otter-code-server.service" "${phase4_dir}/systemd/"
+printf '#!/bin/sh\n' > "${phase4_dir}/bin/ttyd"
+printf '#!/bin/sh\n' > "${phase4_dir}/bin/cloudflared"
+printf '#!/bin/sh\n' > "${phase4_dir}/bin/code-server"
+chmod +x "${phase4_dir}/bin/ttyd" "${phase4_dir}/bin/cloudflared" "${phase4_dir}/bin/code-server"
+
+assert_ok "otter doctor passes on valid sandboxed configs" "${OTTER_TEST_ROOT}/bin/otter" doctor --offline \
+    --env-file "${phase4_dir}/otter.env" --cf-dir "${phase4_dir}/cf" \
+    --cs-config "${phase4_dir}/cs/config.yaml" --systemd-dir "${phase4_dir}/systemd"
+
+chmod 644 "${phase4_dir}/otter.env"
+assert_fail "otter doctor fails on 0644 otter.env" "${OTTER_TEST_ROOT}/bin/otter" doctor --offline \
+    --env-file "${phase4_dir}/otter.env" --cf-dir "${phase4_dir}/cf" \
+    --cs-config "${phase4_dir}/cs/config.yaml" --systemd-dir "${phase4_dir}/systemd"
+chmod 600 "${phase4_dir}/otter.env"
+
+assert_fail "otter doctor fails when ss shows 0.0.0.0:7681" env OTTER_SS_FIXTURE="$ss_bad" "${OTTER_TEST_ROOT}/bin/otter" doctor --offline \
+    --env-file "${phase4_dir}/otter.env" --cf-dir "${phase4_dir}/cf" \
+    --cs-config "${phase4_dir}/cs/config.yaml" --systemd-dir "${phase4_dir}/systemd"
+
+assert_ok "otter uninstall --dry-run succeeds" "${OTTER_TEST_ROOT}/bin/otter" uninstall --dry-run --skip-systemctl \
+    --env-file "${phase4_dir}/otter.env" --systemd-dir "${phase4_dir}/systemd" \
+    --cf-dir "${phase4_dir}/cf" --cs-config "${phase4_dir}/cs/config.yaml" \
+    --bin-dir "${phase4_dir}/bin" --remove-binaries --remove-code-server
+assert_ok "otter uninstall --dry-run preserves files" test -f "${phase4_dir}/otter.env"
+
+assert_ok "otter uninstall --yes removes units, env, configs, and binaries" "${OTTER_TEST_ROOT}/bin/otter" uninstall --yes --skip-systemctl \
+    --env-file "${phase4_dir}/otter.env" --systemd-dir "${phase4_dir}/systemd" \
+    --cf-dir "${phase4_dir}/cf" --cs-config "${phase4_dir}/cs/config.yaml" \
+    --bin-dir "${phase4_dir}/bin" --remove-binaries --remove-code-server
+assert_fail "otter.env removed" test -e "${phase4_dir}/otter.env"
+assert_fail "cf config.yml removed" test -e "${phase4_dir}/cf/config.yml"
+assert_fail "code-server config.yaml removed" test -e "${phase4_dir}/cs/config.yaml"
+assert_fail "systemd unit removed" test -e "${phase4_dir}/systemd/otter-ttyd.service"
+assert_fail "ttyd binary removed" test -e "${phase4_dir}/bin/ttyd"
+assert_ok "otter uninstall second run is idempotent" "${OTTER_TEST_ROOT}/bin/otter" uninstall --yes --skip-systemctl \
+    --env-file "${phase4_dir}/otter.env" --systemd-dir "${phase4_dir}/systemd" \
+    --cf-dir "${phase4_dir}/cf" --cs-config "${phase4_dir}/cs/config.yaml" \
+    --bin-dir "${phase4_dir}/bin" --remove-binaries --remove-code-server
+
 printf '\nResults: %d passed, %d failed\n' "$passed" "$failed"
 [[ "$failed" -eq 0 ]]

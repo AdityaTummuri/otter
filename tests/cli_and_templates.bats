@@ -116,3 +116,27 @@ EOF
     grep -q 'service: http_status:404' "${tmp_dir}/config.yml"
     rm -rf "$tmp_dir"
 }
+
+@test "otter doctor passes on valid sandboxed configs and fails on insecure configs" {
+    tmp_dir="$(mktemp -d)"
+    "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$tmp_dir"
+    "${OTTER_TEST_ROOT}/bin/otter" ide enable --env-file "${tmp_dir}/otter.env" --cf-dir "$tmp_dir" --auto-pass --dry-run-dir "$tmp_dir"
+
+    run "${OTTER_TEST_ROOT}/bin/otter" doctor --offline \
+        --env-file "${tmp_dir}/otter.env" \
+        --cf-dir "$tmp_dir" \
+        --cs-config "${tmp_dir}/code-server-config.yaml" \
+        --systemd-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[PASS]"* ]]
+
+    chmod 644 "${tmp_dir}/otter.env"
+    run "${OTTER_TEST_ROOT}/bin/otter" doctor --offline \
+        --env-file "${tmp_dir}/otter.env" \
+        --cf-dir "$tmp_dir" \
+        --cs-config "${tmp_dir}/code-server-config.yaml" \
+        --systemd-dir "$tmp_dir"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"[FAIL]"* ]]
+    rm -rf "$tmp_dir"
+}
