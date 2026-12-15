@@ -16,17 +16,20 @@ All phases in `EXECUTION_PLAN.md` (Phases 0–4) have code written. What's still
 
 ## M1 — Save the work already done (Me, ~15 min)
 
-- [ ] Commit the 7 bug fixes and the new regression tests (`tests/regressions.bats`, `.shellcheckrc`).
-- [ ] Push, and confirm the GitHub CI run passes. It had been failing on every push until these fixes.
+- [x] Commit the 7 bug fixes and the new regression tests (`tests/regressions.bats`, `.shellcheckrc`).
+- [x] Push, and confirm the GitHub CI run passes. It had been failing on every push until these fixes.
 
 ## M2 — Fix remaining known bugs (Me, ~half a day)
 
-- [ ] **Password check missing after `rotate-creds`:** a setup done with `--no-basic-auth` still has no password check afterwards, so the rotated password is never used. Fix: re-render `otter-ttyd.service` with `-c ${TTYD_CRED}` when credentials are added.
-- [ ] **Terminal service comes back after reboot:** `ide enable --replace-terminal` stops `otter-ttyd.service` but doesn't disable it, so it returns on reboot or `otter up`. Fix: use `systemctl disable --now`.
-- [ ] **Weak code-server password hash:** without `argon2`, the password is stored as plain SHA-256. Fix: refuse to continue, or install `argon2` automatically.
-- [ ] **Missing UDP/7844 check:** `otter doctor` doesn't check whether UDP/7844 (QUIC) is blocked, which Task 4.1 asks for.
-- [ ] **Untested commands:** `up`, `down`, `status` and `logs` have no tests. Add tests that use fake `systemctl` and `journalctl` commands.
-- [ ] **Unpinned download versions:** `install` always takes the latest ttyd, cloudflared and code-server, so installs can't be reproduced and an upstream change could break them. Pin versions and allow `--version` overrides.
+- [x] **Password check missing after `rotate-creds`:** a setup done with `--no-basic-auth` still has no password check afterwards, so the rotated password is never used. Fix: re-render `otter-ttyd.service` with `-c ${TTYD_CRED}` when credentials are added.
+- [x] **Terminal service comes back after reboot:** `ide enable --replace-terminal` stops `otter-ttyd.service` but doesn't disable it, so it returns on reboot or `otter up`. Fix: use `systemctl disable --now`.
+- [x] **Weak code-server password hash:** without `argon2`, the password is stored as plain SHA-256. Fix: refuse to continue, or install `argon2` automatically.
+- [x] **Missing UDP/7844 check:** `otter doctor` doesn't check whether UDP/7844 (QUIC) is blocked, which Task 4.1 asks for.
+- [x] **Untested commands:** `up`, `down`, `status` and `logs` have no tests. Add tests that use fake `systemctl` and `journalctl` commands.
+- [x] **Untested-commands follow-up:** `otter ide` gained `--cs-config` so its tests (and users) don't overwrite the real `~/.config/code-server/config.yaml`.
+- [x] **Found during M2:** `otter up` restarted disabled services (e.g. code-server after `otter ide disable`); it now starts only enabled units. Side-by-side `ide enable` re-enables ttyd after a previous `--replace-terminal`.
+- [x] **Found during M2:** cloudflared would try to update itself (undoing version pinning, and failing because the service user can't write `/usr/local/bin`); added `--no-autoupdate`.
+- [x] **Unpinned download versions:** `install` always takes the latest ttyd, cloudflared and code-server, so installs can't be reproduced and an upstream change could break them. Pin versions and allow `--version` overrides.
 
 ## M3 — Real-world testing against the plan's acceptance criteria (You + me, ~1 session)
 

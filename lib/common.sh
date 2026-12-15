@@ -308,15 +308,33 @@ otter_detect_ide_port() {
     printf '%s\n' "${port:-8080}"
 }
 
-# Hash a code-server password using argon2 (preferred) or sha256sum fallback.
+# Install a distro package (same name across apt/dnf/pacman/zypper) via the detected package manager.
+otter_pkg_install() {
+    local pkg="$1"
+    local pm
+    pm="$(otter_detect_pkg_manager)"
+    log_info "Installing '${pkg}' via ${pm}..."
+    case "$pm" in
+        apt)
+            otter_run_privileged apt-get update
+            otter_run_privileged apt-get install -y "$pkg"
+            ;;
+        dnf) otter_run_privileged dnf install -y "$pkg" ;;
+        pacman) otter_run_privileged pacman -S --noconfirm "$pkg" ;;
+        zypper) otter_run_privileged zypper install -y "$pkg" ;;
+        *)
+            log_err "Could not auto-install '${pkg}' (unsupported package manager). Install it manually and re-run."
+            return 1
+            ;;
+    esac
+}
+
+# Hash a code-server password with argon2id (salted, memory-hard).
+# code-server also accepts unsalted SHA-256, but that is trivially brute-forced, so it is not offered.
 otter_hash_code_server_password() {
     local raw_pass="$1"
-    if command -v argon2 >/dev/null 2>&1; then
-        local salt
-        salt="$(otter_generate_passphrase | cut -c1-16)"
-        printf '%s' "$raw_pass" | argon2 "$salt" -e
-    else
-        otter_require_cmd sha256sum "Install coreutils (sha256sum) or argon2." || return 1
-        printf '%s' "$raw_pass" | sha256sum | awk '{print $1}'
-    fi
+    otter_require_cmd argon2 "Install the 'argon2' package to hash the code-server password." || return 1
+    local salt
+    salt="$(otter_generate_passphrase | cut -c1-16)"
+    printf '%s' "$raw_pass" | argon2 "$salt" -id -t 3 -m 16 -p 1 -e
 }

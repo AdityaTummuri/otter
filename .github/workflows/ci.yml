@@ -16,7 +16,7 @@ jobs:
       - name: Install lint and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck shfmt bats
+          sudo apt-get install -y shellcheck shfmt bats argon2
 
       - name: Run shellcheck and shfmt
         run: make lint

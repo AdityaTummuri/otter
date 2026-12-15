@@ -206,8 +206,13 @@ check_configs_and_permissions() {
             report_fail "${CS_CONFIG}: bind-addr is not restricted to 127.0.0.1"
         fi
 
+        # shellcheck disable=SC2016
         if grep -Eq '^password:' "$CS_CONFIG"; then
             report_warn "${CS_CONFIG}: plaintext 'password:' field detected (prefer 'hashed-password:')"
+        elif grep -Eq '^hashed-password:[[:space:]]*"?\$argon2' "$CS_CONFIG"; then
+            report_pass "${CS_CONFIG}: password hashed with argon2"
+        elif grep -Eq '^hashed-password:' "$CS_CONFIG"; then
+            report_warn "${CS_CONFIG}: password uses a weak unsalted SHA-256 hash (re-run 'otter ide enable' to rehash with argon2)"
         fi
     fi
 }
@@ -232,6 +237,54 @@ check_network() {
         report_fail "TLS inspection / certificate error reaching Cloudflare edge: ${err_out}"
     else
         report_warn "Could not reach Cloudflare over TCP/443 (curl exit ${rc}): ${err_out}"
+    fi
+}
+
+# Read cloudflared's own startup prechecks and edge registrations from the tunnel journal
+# to report whether UDP/7844 (QUIC) is usable on this network and which transport is live.
+check_tunnel_transport() {
+    local unit="otter-tunnel.service"
+    local logs=""
+    if [[ -n "${OTTER_JOURNAL_FIXTURE:-}" ]]; then
+        logs="$OTTER_JOURNAL_FIXTURE"
+    elif [[ -f "${SYSTEMD_DIR}/${unit}" ]] && command -v journalctl >/dev/null 2>&1; then
+        logs="$(journalctl -u "$unit" -n 1000 --no-pager -o cat 2>/dev/null || true)"
+    else
+        return 0
+    fi
+
+    if [[ -z "$logs" ]]; then
+        report_warn "No readable ${unit} logs; run 'sudo otter doctor' to check UDP/7844 (QUIC) reachability"
+        return 0
+    fi
+
+    local protocol=""
+    if [[ -r "${CF_DIR}/config.yml" ]]; then
+        protocol="$(awk -F': *' '$1 == "protocol" { print $2; exit }' "${CF_DIR}/config.yml")"
+    fi
+
+    local udp_line
+    udp_line="$(printf '%s\n' "$logs" | grep 'component="UDP Connectivity"' | tail -n 1 || true)"
+    if [[ -z "$udp_line" ]]; then
+        report_warn "No UDP/7844 precheck result in recent ${unit} logs"
+    elif [[ "$udp_line" == *"status=pass"* ]]; then
+        report_pass "UDP/7844 (QUIC) reachable from this network (cloudflared precheck)"
+    elif [[ "$protocol" == "quic" ]]; then
+        report_fail "UDP/7844 (QUIC) is blocked but 'protocol: quic' is configured; set 'protocol: http2'"
+    elif [[ "$protocol" == "http2" ]]; then
+        report_pass "UDP/7844 (QUIC) is blocked; tunnel correctly uses 'protocol: http2' over TCP/443"
+    else
+        report_warn "UDP/7844 (QUIC) is blocked on this network; set 'protocol: http2' for reliable connections"
+    fi
+
+    local reg_line
+    reg_line="$(printf '%s\n' "$logs" | grep 'Registered tunnel connection' | tail -n 1 || true)"
+    if [[ -n "$reg_line" ]]; then
+        local live_proto
+        live_proto="$(printf '%s\n' "$reg_line" | grep -Eo 'protocol=[a-z0-9]+' | cut -d= -f2 || true)"
+        report_pass "Tunnel registered with Cloudflare edge (protocol=${live_proto:-unknown})"
+    else
+        report_warn "No registered edge connection in recent ${unit} logs"
     fi
 }
 
@@ -288,6 +341,7 @@ main() {
     check_sockets
     check_configs_and_permissions
     check_network
+    check_tunnel_transport
     check_systemd
 
     printf '\nSummary: %d PASS, %d WARN, %d FAIL\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"

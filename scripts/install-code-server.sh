@@ -22,6 +22,7 @@ DRY_RUN_DIR=""
 RUN_USER="${SUDO_USER:-$(id -un)}"
 CONFIG_PATH=""
 SYSTEMD_DIR="/etc/systemd/system"
+CODE_SERVER_VERSION="${OTTER_CODE_SERVER_VERSION:-4.150.0}"
 
 _CS_TMP_DIR=""
 _cs_cleanup() {
@@ -43,6 +44,7 @@ Options:
   --config-path <path>      Target config.yaml path (default: ~/.config/code-server/config.yaml)
   --systemd-dir <dir>       Target systemd unit directory (default: /etc/systemd/system)
   --skip-install            Skip downloading code-server if already installed
+  --version <ver|latest>    code-server release to install (default: pinned 4.150.0)
   --no-start                Install config & unit without enabling/starting the service
   --dry-run                 Validate and render config/unit without modifying host
   --dry-run-dir <dir>       Write dry-run artifacts to <dir>
@@ -80,6 +82,11 @@ parse_args() {
             --skip-install)
                 SKIP_INSTALL=1
                 shift
+                ;;
+            --version)
+                [[ $# -ge 2 ]] || die "--version requires a value"
+                CODE_SERVER_VERSION="$2"
+                shift 2
                 ;;
             --no-start)
                 NO_START=1
@@ -126,8 +133,22 @@ prompt_ide_password() {
         fi
     fi
 
-    IDE_HASHED_PASSWORD="$(otter_hash_code_server_password "$pass")"
+    if [[ "$DRY_RUN" -eq 1 ]] && ! command -v argon2 >/dev/null 2>&1; then
+        log_warn "[dry-run] argon2 not installed; writing a placeholder hash (a real install installs argon2)."
+        # shellcheck disable=SC2016
+        IDE_HASHED_PASSWORD='$argon2id$DRY-RUN-PLACEHOLDER'
+    else
+        IDE_HASHED_PASSWORD="$(otter_hash_code_server_password "$pass")"
+    fi
     unset pass pass_confirm
+}
+
+ensure_argon2() {
+    if command -v argon2 >/dev/null 2>&1; then
+        return 0
+    fi
+    otter_pkg_install argon2 || die "argon2 is required to hash the code-server password securely."
+    otter_require_cmd argon2 "argon2 binary not found on PATH after install."
 }
 
 install_code_server_binary() {
@@ -148,7 +169,11 @@ install_code_server_binary() {
     [[ -s "$installer_script" ]] || die "Downloaded code-server installer script was empty."
 
     log_info "Running code-server installer..."
-    sh "$installer_script"
+    if [[ "$CODE_SERVER_VERSION" == "latest" ]]; then
+        sh "$installer_script"
+    else
+        sh "$installer_script" --version "$CODE_SERVER_VERSION"
+    fi
 
     if ! command -v code-server >/dev/null 2>&1; then
         if [[ -x "${HOME}/.local/bin/code-server" ]]; then
@@ -161,6 +186,9 @@ install_code_server_binary() {
 
 main() {
     parse_args "$@"
+    if [[ "$CODE_SERVER_VERSION" != "latest" && ! "$CODE_SERVER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        die "Invalid code-server version '${CODE_SERVER_VERSION}' (expected X.Y.Z or 'latest')."
+    fi
     otter_detect_arch
     otter_validate_port "$IDE_PORT"
 
@@ -182,6 +210,7 @@ main() {
     else
         install_code_server_binary
         cs_bin="$(command -v code-server)"
+        ensure_argon2
     fi
 
     prompt_ide_password

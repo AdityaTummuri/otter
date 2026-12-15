@@ -208,7 +208,7 @@ cmd_quick() {
 
     log_info "Starting cloudflared quick tunnel (--protocol ${protocol})..."
     : >"$cfd_log"
-    cloudflared tunnel --url "http://127.0.0.1:${port}" --protocol "$protocol" >"$cfd_log" 2>&1 &
+    cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${port}" --protocol "$protocol" >"$cfd_log" 2>&1 &
     _QUICK_CFD_PID=$!
 
     # Wait for the trycloudflare.com URL and for the edge connection to register
@@ -274,8 +274,21 @@ cmd_up() {
     mapfile -t units < <(_otter_installed_units || true)
     [[ "${#units[@]}" -gt 0 ]] || die "No Otter systemd units found in /etc/systemd/system. Run 'otter setup' first."
 
-    log_info "Starting Otter services: ${units[*]}"
-    otter_run_privileged systemctl start "${units[@]}"
+    # Only start enabled units: `otter ide disable` / `--replace-terminal` disable
+    # services on purpose, and `up` must not bring them back.
+    local -a enabled=()
+    local unit
+    for unit in "${units[@]}"; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+            enabled+=("$unit")
+        else
+            log_info "Skipping ${unit} (disabled)."
+        fi
+    done
+    [[ "${#enabled[@]}" -gt 0 ]] || die "All Otter units are disabled. Re-run 'otter setup' or 'otter ide enable'."
+
+    log_info "Starting Otter services: ${enabled[*]}"
+    otter_run_privileged systemctl start "${enabled[@]}"
     log_ok "Services started."
 }
 
@@ -387,15 +400,45 @@ Options:
   --user <username>     New Basic Auth username (default: current OTTER_USER or 'otter')
   --auto-pass           Generate a random 24-char passphrase automatically
   --env-file <path>     Target env file (default: /etc/otter.env)
+  --systemd-dir <dir>   Directory containing otter-ttyd.service (default: /etc/systemd/system)
   --no-restart          Update env file without restarting otter-ttyd.service
   -h, --help            Show this help message
 EOF
+}
+
+# Add `-c ${TTYD_CRED}` (and the credential env scrub) to a ttyd unit that was
+# rendered with --no-basic-auth, so rotated credentials actually take effect.
+_otter_enable_ttyd_basic_auth() {
+    local unit_path="$1"
+    local env_bin tmp_unit
+    env_bin="$(command -v env 2>/dev/null || printf '/usr/bin/env')"
+    tmp_unit="$(mktemp)"
+
+    # shellcheck disable=SC2016
+    _OTTER_INSERT='-c ${TTYD_CRED} '"${env_bin}"' -u TTYD_CRED' awk '
+        /^ExecStart=/ && !done { done = sub(/ -W /, " -W " ENVIRON["_OTTER_INSERT"] " ") }
+        { print }
+    ' "$unit_path" >"$tmp_unit"
+
+    # shellcheck disable=SC2016
+    if ! grep -Fq -- '-c ${TTYD_CRED}' "$tmp_unit"; then
+        rm -f "$tmp_unit"
+        die "Could not add Basic Auth to ${unit_path} (unexpected ExecStart). Re-run 'otter setup'."
+    fi
+
+    if [[ -w "$(dirname "$unit_path")" && "$unit_path" != /etc/* ]]; then
+        install -m 0644 "$tmp_unit" "$unit_path"
+    else
+        otter_run_privileged install -m 0644 -o root -g root "$tmp_unit" "$unit_path"
+    fi
+    rm -f "$tmp_unit"
 }
 
 cmd_rotate_creds() {
     local new_user=""
     local auto_pass=0
     local env_file="/etc/otter.env"
+    local systemd_dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
     local no_restart=0
 
     while [[ $# -gt 0 ]]; do
@@ -412,6 +455,11 @@ cmd_rotate_creds() {
             --env-file)
                 [[ $# -ge 2 ]] || die "--env-file requires a path"
                 env_file="$2"
+                shift 2
+                ;;
+            --systemd-dir)
+                [[ $# -ge 2 ]] || die "--systemd-dir requires a directory"
+                systemd_dir="$2"
                 shift 2
                 ;;
             --no-restart)
@@ -479,12 +527,26 @@ cmd_rotate_creds() {
     otter_check_file_mode "$env_file" "600"
     log_ok "Updated credentials for '${cred_user}' in ${env_file} (mode 0600)."
 
+    local unit_path="${systemd_dir}/otter-ttyd.service"
+    local unit_changed=0
+    # shellcheck disable=SC2016
+    if [[ -f "$unit_path" ]] && ! grep -Fq -- '-c ${TTYD_CRED}' "$unit_path"; then
+        log_warn "Basic Auth was disabled in ${unit_path} (--no-basic-auth); enabling it so the new credentials apply."
+        _otter_enable_ttyd_basic_auth "$unit_path"
+        unit_changed=1
+    fi
+
     if [[ "$no_restart" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
-        if systemctl is-active --quiet otter-ttyd.service 2>/dev/null || [[ -f /etc/systemd/system/otter-ttyd.service ]]; then
+        if [[ "$unit_changed" -eq 1 ]]; then
+            otter_run_privileged systemctl daemon-reload
+        fi
+        if systemctl is-active --quiet otter-ttyd.service 2>/dev/null || [[ -f "$unit_path" ]]; then
             log_info "Restarting otter-ttyd.service..."
             otter_run_privileged systemctl restart otter-ttyd.service
             log_ok "otter-ttyd.service restarted."
         fi
+    elif [[ "$unit_changed" -eq 1 ]]; then
+        log_warn "Run 'sudo systemctl daemon-reload && sudo systemctl restart otter-ttyd.service' to apply."
     fi
 }
 
@@ -508,6 +570,7 @@ Options for enable/disable:
   --run-user <os_user>  Linux user running code-server & cloudflared (default: current non-root user)
   --env-file <path>     Path to otter.env (default: /etc/otter.env)
   --cf-dir <dir>        Path to .cloudflared directory (default: <run-user home>/.cloudflared)
+  --cs-config <path>    Path to code-server config.yaml (default: <run-user home>/.config/code-server/config.yaml)
   --systemd-dir <dir>   Path to systemd unit directory (default: /etc/systemd/system)
   --dry-run             Render updated configs without modifying host services or Cloudflare DNS
   --dry-run-dir <dir>   Write dry-run artifacts to <dir>
@@ -563,6 +626,7 @@ cmd_ide() {
     local run_user="${SUDO_USER:-$(id -un)}"
     local env_file="/etc/otter.env"
     local cf_dir=""
+    local cs_config=""
     local systemd_dir="/etc/systemd/system"
     local dry_run=0
     local dry_run_dir=""
@@ -605,6 +669,11 @@ cmd_ide() {
                 cf_dir="$2"
                 shift 2
                 ;;
+            --cs-config)
+                [[ $# -ge 2 ]] || die "--cs-config requires a path"
+                cs_config="$2"
+                shift 2
+                ;;
             --systemd-dir)
                 [[ $# -ge 2 ]] || die "--systemd-dir requires a directory"
                 systemd_dir="$2"
@@ -634,10 +703,11 @@ cmd_ide() {
     local run_group="$OTTER_TARGET_GROUP"
     local run_home="$OTTER_TARGET_HOME"
     [[ -n "$cf_dir" ]] || cf_dir="${run_home}/.cloudflared"
+    [[ -n "$cs_config" ]] || cs_config="${run_home}/.config/code-server/config.yaml"
 
     if [[ -z "$ide_port" ]]; then
         if [[ "$action" == "status" ]]; then
-            ide_port="$(otter_detect_ide_port "${run_home}/.config/code-server/config.yaml")"
+            ide_port="$(otter_detect_ide_port "$cs_config")"
         else
             ide_port="8080"
         fi
@@ -694,6 +764,7 @@ cmd_ide() {
         local -a cs_args=(
             --port "$ide_port"
             --run-user "$run_user"
+            --config-path "$cs_config"
             --systemd-dir "$systemd_dir"
         )
         [[ "$auto_pass" -eq 1 ]] && cs_args+=(--auto-pass)
@@ -746,9 +817,12 @@ cmd_ide() {
         rm -rf "$tmp_dir"
 
         otter_require_cmd systemctl "systemd is required."
-        if [[ "$replace_terminal" -eq 1 ]] && systemctl is-active --quiet otter-ttyd.service 2>/dev/null; then
-            log_info "Stopping otter-ttyd.service (--replace-terminal)..."
-            otter_run_privileged systemctl stop otter-ttyd.service
+        if [[ "$replace_terminal" -eq 1 ]] && [[ -f "${systemd_dir}/otter-ttyd.service" ]]; then
+            log_info "Stopping and disabling otter-ttyd.service (--replace-terminal)..."
+            otter_run_privileged systemctl disable --now otter-ttyd.service
+        elif [[ "$replace_terminal" -eq 0 ]] && [[ -f "${systemd_dir}/otter-ttyd.service" ]]; then
+            # Side-by-side routes term.<domain> to ttyd again (e.g. after a previous --replace-terminal).
+            otter_run_privileged systemctl enable --now otter-ttyd.service
         fi
         log_info "Restarting otter-tunnel.service to apply updated ingress..."
         otter_run_privileged systemctl restart otter-tunnel.service
