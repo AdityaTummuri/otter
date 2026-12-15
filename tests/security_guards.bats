@@ -33,3 +33,27 @@ load test_helper
     grep -Eq '^set -sg escape-time 0' "${OTTER_TEST_ROOT}/templates/tmux.conf"
     grep -Eq '^set -g history-limit 10000' "${OTTER_TEST_ROOT}/templates/tmux.conf"
 }
+
+@test "Phase 2 dry-run enforces 127.0.0.1, catch-all 404, 0600 env, and ProtectProc=invisible" {
+    tmp_dir="$(mktemp -d)"
+    run "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+
+    grep -q 'service: http://127.0.0.1:7681' "${tmp_dir}/config.yml"
+    grep -q 'service: http_status:404' "${tmp_dir}/config.yml"
+    grep -q 'ProtectProc=invisible' "${tmp_dir}/otter-ttyd.service"
+    grep -q '\-i 127.0.0.1' "${tmp_dir}/otter-ttyd.service"
+
+    run bash -c "source '${OTTER_TEST_ROOT}/lib/common.sh'; source '${OTTER_TEST_ROOT}/lib/checks.sh'; otter_check_file_mode '${tmp_dir}/otter.env' 600"
+    [ "$status" -eq 0 ]
+
+    chmod 644 "${tmp_dir}/otter.env"
+    run bash -c "source '${OTTER_TEST_ROOT}/lib/common.sh'; source '${OTTER_TEST_ROOT}/lib/checks.sh'; otter_check_file_mode '${tmp_dir}/otter.env' 600"
+    [ "$status" -ne 0 ]
+    rm -rf "$tmp_dir"
+}
+
+@test "otter setup rejects invalid domain" {
+    run "${OTTER_TEST_ROOT}/bin/otter" setup --domain "not_a_domain" --dry-run
+    [ "$status" -ne 0 ]
+}

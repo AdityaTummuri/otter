@@ -143,3 +143,69 @@ otter_generate_passphrase() {
         LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24
     fi
 }
+
+otter_validate_port() {
+    local port="$1"
+    if [[ ! "$port" =~ ^[0-9]+$ ]] || [[ "$port" -lt 1024 || "$port" -gt 65535 ]]; then
+        log_err "Invalid port '${port}'. Choose an unprivileged port between 1024 and 65535."
+        return 1
+    fi
+}
+
+otter_validate_protocol() {
+    local protocol="$1"
+    case "$protocol" in
+        http2|auto|quic) return 0 ;;
+        *)
+            log_err "Invalid protocol '${protocol}'. Expected: http2, auto, or quic."
+            return 1
+            ;;
+    esac
+}
+
+# Prompt or auto-generate Basic Auth credentials without echoing secrets.
+# Sets global variables: OTTER_CRED_USER, OTTER_CRED_PASS
+otter_prompt_credentials() {
+    local default_user="${1:-otter}"
+    local given_user="${2:-}"
+    local auto_pass="${3:-0}"
+
+    local username="$given_user"
+    if [[ -z "$username" ]]; then
+        read -rp "Basic Auth username [${default_user}]: " username
+        username="${username:-$default_user}"
+    fi
+    if [[ -z "$username" || "$username" == *:* || "$username" == *$'\n'* ]]; then
+        log_err "Username must be non-empty and must not contain ':'."
+        return 1
+    fi
+
+    local passphrase=""
+    if [[ "$auto_pass" -eq 1 ]]; then
+        passphrase="$(otter_generate_passphrase)"
+        log_info "Generated passphrase for '${username}': ${passphrase}"
+    else
+        local pass_confirm=""
+        read -rsp "Basic Auth passphrase for '${username}' (leave empty to auto-generate): " passphrase
+        printf '\n' >&2
+        if [[ -z "$passphrase" ]]; then
+            passphrase="$(otter_generate_passphrase)"
+            log_info "Generated passphrase for '${username}': ${passphrase}"
+        else
+            read -rsp "Confirm passphrase: " pass_confirm
+            printf '\n' >&2
+            if [[ "$passphrase" != "$pass_confirm" ]]; then
+                log_err "Passphrases did not match."
+                return 1
+            fi
+        fi
+    fi
+
+    if [[ "$passphrase" == *$'\n'* ]]; then
+        log_err "Passphrase must not contain newlines."
+        return 1
+    fi
+
+    OTTER_CRED_USER="$username"
+    OTTER_CRED_PASS="$passphrase"
+}

@@ -26,26 +26,26 @@ Otter — Mobile-reachable terminal & IDE over outbound Cloudflare Tunnel
 Usage:
   otter <command> [options]
 
-Phase 1 Commands (Available):
-  install [opts]     Download & SHA-256 verify ttyd and cloudflared; check tmux
-  quick [opts]       Start an ephemeral Phase 1 quick tunnel (*.trycloudflare.com)
+Available Commands (Phase 1 & Phase 2):
+  install [opts]       Download & SHA-256 verify ttyd and cloudflared; check tmux
+  quick [opts]         Start an ephemeral Phase 1 quick tunnel (*.trycloudflare.com)
+  setup [opts]         Configure durable named tunnel, /etc/otter.env, and systemd
+  up                   Start Otter systemd services
+  down                 Stop Otter systemd services
+  status               Show service state, loopback socket isolation, and env permissions
+  logs [opts]          Tail Otter systemd journal logs (--no-follow, -n <lines>)
+  rotate-creds [opts]  Rotate ttyd Basic Auth credentials in /etc/otter.env
 
-Phase 2–4 Commands (Planned):
-  setup              Configure durable named tunnel, Cloudflare Access, and systemd
-  up                 Start Otter systemd services
-  down               Stop Otter systemd services
-  status             Show tunnel and service status
-  logs               Tail Otter service logs
-  doctor             Run network, socket-isolation, and permission diagnostics
+Planned Commands (Phase 3–4):
   ide [enable|disable] Manage Phase 3 code-server browser IDE
-  rotate-creds       Rotate ttyd Basic Auth credentials in /etc/otter.env
-  uninstall          Remove Otter services, configs, and optional binaries
+  doctor               Run network, socket-isolation, and permission diagnostics
+  uninstall            Remove Otter services, configs, and optional binaries
 
 General Options:
-  -h, --help         Show this help message
-  -v, --version      Show Otter version
+  -h, --help           Show this help message
+  -v, --version        Show Otter version
 
-Run `otter quick --help` or `otter install --help` for subcommand flags.
+Run `otter <command> --help` for subcommand flags.
 EOF
 }
 
@@ -141,14 +141,8 @@ cmd_quick() {
         esac
     done
 
-    case "$protocol" in
-        http2|auto|quic) ;;
-        *) die "Invalid --protocol '${protocol}'. Expected: http2, auto, or quic." ;;
-    esac
-
-    if [[ ! "$port" =~ ^[0-9]+$ ]] || [[ "$port" -lt 1024 || "$port" -gt 65535 ]]; then
-        die "Invalid --port '${port}'. Choose an unprivileged port between 1024 and 65535."
-    fi
+    otter_validate_protocol "$protocol"
+    otter_validate_port "$port"
 
     otter_require_cmd ttyd "Run 'otter install' first to install ttyd."
     otter_require_cmd cloudflared "Run 'otter install' first to install cloudflared."
@@ -167,33 +161,10 @@ cmd_quick() {
         log_warn "Outbound connectivity check failed; cloudflared may fail to register."
     fi
 
-    if [[ -z "$username" ]]; then
-        read -rp "Basic Auth username [otter]: " username
-        username="${username:-otter}"
-    fi
-    if [[ "$username" == *:* || -z "$username" ]]; then
-        die "Username must be non-empty and must not contain ':'."
-    fi
-
-    local passphrase=""
-    if [[ "$auto_pass" -eq 1 ]]; then
-        passphrase="$(otter_generate_passphrase)"
-        log_info "Generated single-use passphrase for '${username}': ${passphrase}"
-    else
-        local pass_confirm=""
-        read -rsp "Basic Auth passphrase for '${username}' (leave empty to auto-generate): " passphrase
-        printf '\n' >&2
-        if [[ -z "$passphrase" ]]; then
-            passphrase="$(otter_generate_passphrase)"
-            log_info "Generated single-use passphrase for '${username}': ${passphrase}"
-        else
-            read -rsp "Confirm passphrase: " pass_confirm
-            printf '\n' >&2
-            if [[ "$passphrase" != "$pass_confirm" ]]; then
-                die "Passphrases did not match."
-            fi
-        fi
-    fi
+    otter_prompt_credentials "otter" "$username" "$auto_pass"
+    username="$OTTER_CRED_USER"
+    local passphrase="$OTTER_CRED_PASS"
+    unset OTTER_CRED_PASS
 
     _QUICK_TMP_DIR="$(mktemp -d)"
     chmod 700 "$_QUICK_TMP_DIR"
@@ -273,6 +244,230 @@ cmd_quick() {
     wait "$_QUICK_CFD_PID"
 }
 
+_otter_installed_units() {
+    local systemd_dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
+    local -a units=()
+    local unit
+    for unit in otter-ttyd.service otter-code-server.service otter-tunnel.service; do
+        if [[ -f "${systemd_dir}/${unit}" ]]; then
+            units+=("$unit")
+        fi
+    done
+    if [[ "${#units[@]}" -eq 0 ]]; then
+        return 1
+    fi
+    printf '%s\n' "${units[@]}"
+}
+
+cmd_up() {
+    otter_require_cmd systemctl "systemd is required."
+    local -a units=()
+    mapfile -t units < <(_otter_installed_units || true)
+    [[ "${#units[@]}" -gt 0 ]] || die "No Otter systemd units found in /etc/systemd/system. Run 'otter setup' first."
+
+    log_info "Starting Otter services: ${units[*]}"
+    otter_run_privileged systemctl start "${units[@]}"
+    log_ok "Services started."
+}
+
+cmd_down() {
+    otter_require_cmd systemctl "systemd is required."
+    local -a units=()
+    local unit
+    for unit in otter-tunnel.service otter-code-server.service otter-ttyd.service; do
+        if [[ -f "/etc/systemd/system/${unit}" ]]; then
+            units+=("$unit")
+        fi
+    done
+    [[ "${#units[@]}" -gt 0 ]] || die "No Otter systemd units found in /etc/systemd/system."
+
+    log_info "Stopping Otter services: ${units[*]}"
+    otter_run_privileged systemctl stop "${units[@]}"
+    log_ok "Services stopped."
+}
+
+cmd_status() {
+    otter_require_cmd systemctl "systemd is required."
+    local env_file="${OTTER_ENV_FILE:-/etc/otter.env}"
+    local -a units=()
+    mapfile -t units < <(_otter_installed_units || true)
+
+    if [[ "${#units[@]}" -eq 0 ]]; then
+        log_warn "No Otter systemd units installed yet. Run 'otter setup' to configure Phase 2."
+        return 1
+    fi
+
+    systemctl status --no-pager "${units[@]}" || true
+    printf '\n'
+    otter_check_loopback_only 7681 || true
+    if [[ -f "/etc/systemd/system/otter-code-server.service" ]]; then
+        otter_check_loopback_only 8080 || true
+    fi
+    if [[ -e "$env_file" ]]; then
+        if otter_check_file_mode "$env_file" "600"; then
+            log_ok "${env_file} permissions verified (0600)."
+        fi
+    else
+        log_warn "Env file not found: ${env_file}"
+    fi
+}
+
+cmd_logs() {
+    otter_require_cmd journalctl "systemd-journald is required."
+    local follow=1
+    local lines="100"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-follow)
+                follow=0
+                shift
+                ;;
+            -n|--lines)
+                [[ $# -ge 2 ]] || die "$1 requires a number"
+                lines="$2"
+                shift 2
+                ;;
+            -h|--help)
+                cat <<'EOF'
+Usage: otter logs [--no-follow] [-n <lines>]
+EOF
+                return 0
+                ;;
+            *)
+                die "Unknown option for 'otter logs': $1"
+                ;;
+        esac
+    done
+
+    local -a units=()
+    mapfile -t units < <(_otter_installed_units || true)
+    if [[ "${#units[@]}" -eq 0 ]]; then
+        units=(otter-ttyd.service otter-tunnel.service)
+    fi
+
+    local -a args=(-n "$lines")
+    local unit
+    for unit in "${units[@]}"; do
+        args+=(-u "$unit")
+    done
+    if [[ "$follow" -eq 1 ]]; then
+        args+=(-f)
+    fi
+
+    otter_run_privileged journalctl "${args[@]}"
+}
+
+rotate_creds_usage() {
+    cat <<'EOF'
+Usage: otter rotate-creds [options]
+
+Rotate Basic Auth credentials (TTYD_CRED) in /etc/otter.env and restart otter-ttyd.
+
+Options:
+  --user <username>     New Basic Auth username (default: current OTTER_USER or 'otter')
+  --auto-pass           Generate a random 24-char passphrase automatically
+  --env-file <path>     Target env file (default: /etc/otter.env)
+  --no-restart          Update env file without restarting otter-ttyd.service
+  -h, --help            Show this help message
+EOF
+}
+
+cmd_rotate_creds() {
+    local new_user=""
+    local auto_pass=0
+    local env_file="/etc/otter.env"
+    local no_restart=0
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --user)
+                [[ $# -ge 2 ]] || die "--user requires a value"
+                new_user="$2"
+                shift 2
+                ;;
+            --auto-pass)
+                auto_pass=1
+                shift
+                ;;
+            --env-file)
+                [[ $# -ge 2 ]] || die "--env-file requires a path"
+                env_file="$2"
+                shift 2
+                ;;
+            --no-restart)
+                no_restart=1
+                shift
+                ;;
+            -h|--help)
+                rotate_creds_usage
+                return 0
+                ;;
+            *)
+                die "Unknown option for 'otter rotate-creds': $1"
+                ;;
+        esac
+    done
+
+    local env_content=""
+    if [[ -r "$env_file" ]]; then
+        env_content="$(cat "$env_file")"
+    elif [[ -e "$env_file" ]] || otter_run_privileged test -f "$env_file" 2>/dev/null; then
+        env_content="$(otter_run_privileged cat "$env_file")"
+    else
+        die "Environment file not found: ${env_file}. Run 'otter setup' first."
+    fi
+
+    local default_user="otter"
+    local parsed_user
+    parsed_user="$(printf '%s\n' "$env_content" | awk -F= '$1=="OTTER_USER" {print $2; exit}')"
+    if [[ -n "$parsed_user" ]]; then
+        default_user="$parsed_user"
+    fi
+
+    otter_prompt_credentials "$default_user" "$new_user" "$auto_pass"
+    local cred_user="$OTTER_CRED_USER"
+    local cred_pass="$OTTER_CRED_PASS"
+    unset OTTER_CRED_PASS
+
+    local tmp_dir tmp_env
+    tmp_dir="$(mktemp -d)"
+    chmod 700 "$tmp_dir"
+    tmp_env="${tmp_dir}/otter.env"
+
+    # Update OTTER_USER and TTYD_CRED cleanly while preserving all other lines.
+    printf '%s\n' "$env_content" | awk -v u="$cred_user" -v c="${cred_user}:${cred_pass}" '
+        BEGIN { seen_u = 0; seen_c = 0 }
+        /^OTTER_USER=/ { print "OTTER_USER=" u; seen_u = 1; next }
+        /^TTYD_CRED=/  { print "TTYD_CRED=" c; seen_c = 1; next }
+        { print }
+        END {
+            if (!seen_u) print "OTTER_USER=" u
+            if (!seen_c) print "TTYD_CRED=" c
+        }
+    ' > "$tmp_env"
+    unset cred_pass
+
+    chmod 0600 "$tmp_env"
+    if [[ -w "$(dirname "$env_file")" && "$env_file" != /etc/* ]]; then
+        install -m 0600 "$tmp_env" "$env_file"
+    else
+        otter_run_privileged install -m 0600 -o root -g root "$tmp_env" "$env_file"
+    fi
+    rm -rf "$tmp_dir"
+
+    otter_check_file_mode "$env_file" "600"
+    log_ok "Updated credentials for '${cred_user}' in ${env_file} (mode 0600)."
+
+    if [[ "$no_restart" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active --quiet otter-ttyd.service 2>/dev/null || [[ -f /etc/systemd/system/otter-ttyd.service ]]; then
+            log_info "Restarting otter-ttyd.service..."
+            otter_run_privileged systemctl restart otter-ttyd.service
+            log_ok "otter-ttyd.service restarted."
+        fi
+    fi
+}
+
 cmd_not_implemented() {
     local subcmd="$1"
     local phase="$2"
@@ -302,10 +497,22 @@ main() {
             cmd_quick "$@"
             ;;
         setup)
-            cmd_not_implemented "setup" "Phase 2"
+            exec "${OTTER_ROOT}/scripts/setup-phase2.sh" "$@"
             ;;
-        up|down|status|logs|rotate-creds)
-            cmd_not_implemented "$subcmd" "Phase 2"
+        up)
+            cmd_up "$@"
+            ;;
+        down)
+            cmd_down "$@"
+            ;;
+        status)
+            cmd_status "$@"
+            ;;
+        logs)
+            cmd_logs "$@"
+            ;;
+        rotate-creds)
+            cmd_rotate_creds "$@"
             ;;
         ide)
             cmd_not_implemented "ide" "Phase 3"

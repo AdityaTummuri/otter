@@ -13,7 +13,7 @@ help:
 	@echo "  make test       Run bats test suite (tests/*.bats)"
 	@echo "  make install    Install Phase 1 dependencies (ttyd, cloudflared, tmux)"
 	@echo "  make quick      Launch ephemeral Phase 1 quick tunnel"
-	@echo "  make setup      Run Phase 2 durable setup (not yet implemented)"
+	@echo "  make setup      Run Phase 2 durable setup (Cloudflare tunnel + systemd)"
 	@echo "  make doctor     Run diagnostics (not yet implemented)"
 	@echo "  make uninstall  Remove Otter units and configs (not yet implemented)"
 

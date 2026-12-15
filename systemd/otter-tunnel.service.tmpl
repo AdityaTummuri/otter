@@ -1,0 +1,18 @@
+[Unit]
+Description=Otter Cloudflare Named Tunnel
+After=network-online.target otter-ttyd.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{RUN_USER}}
+Group={{RUN_GROUP}}
+WorkingDirectory={{RUN_HOME}}
+ExecStart={{CLOUDFLARED_BIN}} tunnel --config {{CONFIG_PATH}} run {{TUNNEL_NAME}}
+NoNewPrivileges=true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

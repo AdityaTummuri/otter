@@ -1,0 +1,9 @@
+# Otter named tunnel configuration (rendered to ~/.cloudflared/config.yml)
+tunnel: {{TUNNEL_NAME}}
+credentials-file: {{CREDENTIALS_FILE}}
+protocol: {{PROTOCOL}}
+
+ingress:
+  - hostname: term.{{DOMAIN}}
+    service: http://127.0.0.1:{{TTYD_PORT}}
+  - service: http_status:404

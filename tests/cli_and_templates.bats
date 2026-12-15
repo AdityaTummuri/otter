@@ -55,3 +55,35 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$output" == *"dry-run"* ]]
 }
+
+@test "otter setup --dry-run-dir renders Phase 2 configs and systemd units cleanly" {
+    tmp_dir="$(mktemp -d)"
+    run "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$tmp_dir"
+    [ "$status" -eq 0 ]
+    [ -f "${tmp_dir}/otter.env" ]
+    [ -f "${tmp_dir}/config.yml" ]
+    [ -f "${tmp_dir}/otter-ttyd.service" ]
+    [ -f "${tmp_dir}/otter-tunnel.service" ]
+    grep -q 'hostname: term.example.com' "${tmp_dir}/config.yml"
+    grep -q 'protocol: http2' "${tmp_dir}/config.yml"
+    grep -q 'After=network-online.target' "${tmp_dir}/otter-ttyd.service"
+    grep -q 'After=network-online.target otter-ttyd.service' "${tmp_dir}/otter-tunnel.service"
+    ! grep -Eq '\{\{[A-Za-z0-9_]+\}\}' "${tmp_dir}/otter.env" "${tmp_dir}/config.yml" "${tmp_dir}/otter-ttyd.service" "${tmp_dir}/otter-tunnel.service"
+    rm -rf "$tmp_dir"
+}
+
+@test "otter rotate-creds updates TTYD_CRED and preserves 0600 permissions" {
+    tmp_dir="$(mktemp -d)"
+    env_file="${tmp_dir}/otter.env"
+    "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$tmp_dir"
+    old_cred="$(grep '^TTYD_CRED=' "$env_file")"
+
+    run "${OTTER_TEST_ROOT}/bin/otter" rotate-creds --env-file "$env_file" --user alice --auto-pass --no-restart
+    [ "$status" -eq 0 ]
+    grep -q '^OTTER_USER=alice$' "$env_file"
+    grep -q '^OTTER_DOMAIN=example.com$' "$env_file"
+    new_cred="$(grep '^TTYD_CRED=' "$env_file")"
+    [ "$new_cred" != "$old_cred" ]
+    [[ "$new_cred" == TTYD_CRED=alice:* ]]
+    rm -rf "$tmp_dir"
+}

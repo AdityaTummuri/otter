@@ -109,3 +109,23 @@ otter_check_outbound_443() {
     fi
     return 0
 }
+
+# Verify that an env/secret file has strict 0600 permissions (and optionally root ownership).
+# Usage: otter_check_file_mode <path> [expected_mode]
+otter_check_file_mode() {
+    local file_path="$1"
+    local expected_mode="${2:-600}"
+
+    if [[ ! -e "$file_path" ]]; then
+        log_err "File not found: ${file_path}"
+        return 1
+    fi
+
+    local actual_mode
+    actual_mode="$(stat -c '%a' "$file_path" 2>/dev/null || stat -f '%Lp' "$file_path" 2>/dev/null || true)"
+    if [[ "$actual_mode" != "$expected_mode" ]]; then
+        log_err "Insecure permissions on ${file_path}: mode=${actual_mode} (expected ${expected_mode})."
+        return 1
+    fi
+    return 0
+}

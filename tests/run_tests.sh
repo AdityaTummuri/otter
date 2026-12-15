@@ -66,5 +66,33 @@ assert_ok "loopback check passes on 127.0.0.1:7681" otter_check_loopback_only 76
 assert_fail "loopback check rejects 0.0.0.0:7681" otter_check_loopback_only 7681 --require-listening "$ss_bad"
 assert_fail "loopback check rejects [::]:8080" otter_check_loopback_only 8080 --require-listening "$ss_bad6"
 
+# Phase 2 tests
+assert_ok "otter setup --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" setup --help
+assert_ok "otter rotate-creds --help exits 0" "${OTTER_TEST_ROOT}/bin/otter" rotate-creds --help
+assert_fail "otter setup rejects invalid domain" "${OTTER_TEST_ROOT}/bin/otter" setup --domain "invalid_domain" --dry-run
+
+phase2_dir="${tmp_dir}/phase2"
+assert_ok "otter setup --dry-run-dir renders Phase 2 artifacts" "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --auto-pass --dry-run-dir "$phase2_dir"
+assert_ok "config.yml binds term.example.com to 127.0.0.1:7681" grep -Fq 'service: http://127.0.0.1:7681' "${phase2_dir}/config.yml"
+assert_ok "config.yml includes catch-all 404" grep -Fq 'service: http_status:404' "${phase2_dir}/config.yml"
+assert_ok "config.yml sets protocol http2" grep -Fq 'protocol: http2' "${phase2_dir}/config.yml"
+assert_ok "otter-ttyd.service enables ProtectProc=invisible" grep -Fq 'ProtectProc=invisible' "${phase2_dir}/otter-ttyd.service"
+assert_ok "otter-tunnel.service orders after network-online.target" grep -Fq 'After=network-online.target otter-ttyd.service' "${phase2_dir}/otter-tunnel.service"
+assert_ok "otter.env has mode 0600" otter_check_file_mode "${phase2_dir}/otter.env" 600
+
+old_cred="$(grep '^TTYD_CRED=' "${phase2_dir}/otter.env")"
+assert_ok "otter rotate-creds updates env file" "${OTTER_TEST_ROOT}/bin/otter" rotate-creds --env-file "${phase2_dir}/otter.env" --user alice --auto-pass --no-restart
+new_cred="$(grep '^TTYD_CRED=' "${phase2_dir}/otter.env")"
+assert_ok "otter rotate-creds changes TTYD_CRED" test "$old_cred" != "$new_cred"
+assert_ok "otter rotate-creds preserves 0600 mode" otter_check_file_mode "${phase2_dir}/otter.env" 600
+assert_ok "otter rotate-creds preserves OTTER_DOMAIN" grep -Fq 'OTTER_DOMAIN=example.com' "${phase2_dir}/otter.env"
+
+chmod 644 "${phase2_dir}/otter.env"
+assert_fail "otter_check_file_mode rejects 0644 env file" otter_check_file_mode "${phase2_dir}/otter.env" 600
+
+phase2_noauth="${tmp_dir}/phase2-noauth"
+assert_ok "otter setup --no-basic-auth --dry-run-dir succeeds" "${OTTER_TEST_ROOT}/bin/otter" setup --domain example.com --no-basic-auth --dry-run-dir "$phase2_noauth"
+assert_fail "otter-ttyd.service omits -c when --no-basic-auth is used" grep -Fq 'TTYD_CRED' "${phase2_noauth}/otter-ttyd.service"
+
 printf '\nResults: %d passed, %d failed\n' "$passed" "$failed"
 [[ "$failed" -eq 0 ]]
