@@ -10,7 +10,7 @@ All phases in `EXECUTION_PLAN.md` (Phases 0–4) have code written. What's still
 
 **Owner key:** **Me** = can be done by the coding agent in this repo. **You** = needs your account, sudo, domain or phone.
 
-**Suggested order:** M1 → M2 → M3 → M5 → M4 → M6 → M7. M3 comes early because real deployments usually turn up problems that sandbox tests miss.
+**Suggested order:** M1 → M2 → M8 → M3 → M5 → M4 → M6 → M7. M3 comes early because real deployments usually turn up problems that sandbox tests miss.
 
 ---
 
@@ -72,6 +72,23 @@ This is the most important gap. Nothing has been confirmed end to end on a real 
 
 - [ ] Add a "Getting started" section to the README, a troubleshooting guide, and docs for every command.
 - [ ] Tick the checkboxes in `EXECUTION_PLAN.md` (all are still unchecked) and mark it complete.
+
+## M8 — Android wrapper app (Me + your phone, ~1–2 days)
+
+A small Kotlin app (`android/`) that opens your Otter URL full-screen, built into an APK by GitHub Actions (`.github/workflows/android.yml`) and installed on your phone with adb.
+
+- [x] Full-screen WebView for the terminal, with an optional IDE URL and a menu switch between them.
+- [x] Extra-key row above the keyboard: Esc, Ctrl, Alt, Tab, arrows (hold to repeat), Home/End, PgUp/PgDn, `|` `~` `/` `-`. The keys never steal focus, so the keyboard stays open.
+- [x] Sticky Ctrl/Alt that also apply to the next letter typed on the phone keyboard (injected `otter-bridge.js` talks to ttyd's `window.term`). Falls back to native key events on non-ttyd pages such as code-server.
+- [x] Basic Auth login dialog with "remember", stored encrypted with an Android Keystore key. App backups are disabled.
+- [x] Only `https://` allowed; TLS errors are never bypassed; links open in the system browser; the app recovers from WebView crashes.
+- [x] Adjustable text size, keep-screen-on, hide/show keys, "forget saved logins".
+- [x] Tests: Node tests for the key bridge, JVM tests for URL checks and escaping, Android lint. The bridge was also checked against a real ttyd 1.7.7 page in headless Chrome (exact bytes reaching the shell).
+- [x] CI builds debug and release APKs as downloadable artifacts.
+- [ ] Install on your phone with adb and test it over mobile data (together with the M3 Phase 1 check).
+- [ ] **Stable signing (repo owner):** add `OTTER_KEYSTORE_BASE64`, `OTTER_KEYSTORE_PASSWORD`, `OTTER_KEY_ALIAS` and `OTTER_KEY_PASSWORD` repository secrets. Until then, each CI build is signed with a different temporary debug key, so updating requires uninstalling first (which clears saved logins).
+- [ ] Later: target Android 16 (API 36) once the Android Gradle Plugin is upgraded.
+- [ ] Known limit: Cloudflare Access with Google sign-in doesn't work inside app WebViews (Google blocks it). Use Access's email one-time PIN, which is what the docs recommend.
 
 ---
 
