@@ -10,7 +10,7 @@ All phases in `EXECUTION_PLAN.md` (Phases 0–4) have code written. What's still
 
 **Owner key:** **Me** = can be done by the coding agent in this repo. **You** = needs your account, sudo, domain or phone.
 
-**Suggested order:** M1 → M2 → M3 → M5 → M4 → M6 → M7. M3 comes early because real deployments usually turn up problems that sandbox tests miss.
+**Suggested order:** M1 → M2 → M8 → M3 → M5 → M4 → M6 → M7. M3 comes early because real deployments usually turn up problems that sandbox tests miss.
 
 ---
 
