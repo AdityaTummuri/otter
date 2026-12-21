@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.Otter" parent="android:Theme.Material.NoActionBar">
-        <item name="android:colorPrimary">@color/otter_accent</item>
-        <item name="android:colorAccent">@color/otter_accent</item>
-        <item name="android:windowBackground">@color/otter_background</item>
-    </style>
-</resources>
